@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RepoGraph — Codebase Dependency Intelligence</title>
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("repograph_theme");
+        var theme = saved === "dark" || saved === "light"
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (_err) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-left">
+      <button
+        id="toggle-left-sidebar"
+        class="icon-btn"
+        type="button"
+        aria-label="Toggle symbol sidebar"
+        aria-expanded="true"
+        aria-controls="left-sidebar"
+        title="Toggle sidebar"
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" stroke-width="1.35" />
+          <path d="M5.75 2.5V13.5" stroke="currentColor" stroke-width="1.35" />
+        </svg>
+      </button>
+
+      <a href="/" class="brand" aria-label="RepoGraph home">
+        <svg class="brand-mark" width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="5" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.6" />
+          <circle cx="15" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.6" />
+          <circle cx="10" cy="14.5" r="2.25" stroke="currentColor" stroke-width="1.6" />
+          <path d="M7.2 5.5H12.8M6.2 7.4L8.8 12.6M13.8 7.4L11.2 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <span class="brand-name">RepoGraph</span>
+      </a>
+
+      <span id="repo-badge" class="repo-badge mono" title="No repository indexed">Unindexed</span>
+    </div>
+
+    <div class="topbar-center">
+      <form id="index-form" class="command-pill" autocomplete="off">
+        <svg class="command-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M2.5 4.25C2.5 3.42 3.17 2.75 4 2.75H6.5L7.85 4.25H12C12.83 4.25 13.5 4.92 13.5 5.75V11.75C13.5 12.58 12.83 13.25 12 13.25H4C3.17 13.25 2.5 12.58 2.5 11.75V4.25Z" stroke="currentColor" stroke-width="1.35" />
+        </svg>
+        <input
+          id="repo-input"
+          class="command-input mono"
+          type="text"
+          placeholder="Local path or GitHub URL (owner/repo)"
+          aria-label="Repository path or GitHub URL"
+        />
+        <span id="header-progress" class="header-progress" hidden aria-hidden="true">
+          <span class="spinner"></span>
+        </span>
+        <button id="analyze-btn" class="primary-btn" type="submit">Analyze</button>
+      </form>
+    </div>
+
+    <div class="topbar-right">
+      <div id="graph-counts-pill" class="counts-pill mono tabular" title="Indexed graph size">
+        <span id="status-node-count">0</span>
+        <span class="counts-sep">nodes</span>
+        <span class="counts-dot" aria-hidden="true"></span>
+        <span id="status-edge-count">0</span>
+        <span class="counts-sep">edges</span>
+      </div>
+
+      <div class="menu-anchor">
+        <button
+          id="export-menu-btn"
+          class="ghost-btn"
+          type="button"
+          aria-haspopup="menu"
+          aria-expanded="false"
+          aria-controls="export-dropdown"
+        >
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 2.5V10M8 2.5L5.25 5.25M8 2.5L10.75 5.25M3 10.75V12.25C3 12.8 3.45 13.25 4 13.25H12C12.55 13.25 13 12.8 13 12.25V10.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Export</span>
+        </button>
+        <div id="export-dropdown" class="dropdown-menu" role="menu" hidden>
+          <button id="export-svg-btn" class="dropdown-item" type="button" role="menuitem">Download SVG</button>
+          <button id="export-mmd-btn" class="dropdown-item" type="button" role="menuitem">Download Mermaid (.mmd)</button>
+          <button id="copy-share-btn" class="dropdown-item" type="button" role="menuitem">Copy share link</button>
+        </div>
+      </div>
+
+      <button
+        id="purge-cache-btn"
+        class="ghost-btn"
+        type="button"
+        hidden
+        title="Purge cached GitHub snapshot"
+      >
+        Purge cache
+      </button>
+
+      <button
+        id="theme-toggle"
+        class="icon-btn"
+        type="button"
+        aria-label="Toggle color theme"
+        aria-pressed="false"
+        title="Switch theme"
+      >
+        <svg class="icon-sun" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.35" />
+          <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.45 4.45M11.55 11.55L12.6 12.6M12.6 3.4L11.55 4.45M4.45 11.55L3.4 12.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+        </svg>
+        <svg class="icon-moon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8A5.75 5.75 0 1 0 13.2 9.8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+        </svg>
+      </button>
+
+      <button
+        id="toggle-right-drawer"
+        class="icon-btn"
+        type="button"
+        aria-label="Toggle inspector drawer"
+        aria-expanded="true"
+        aria-controls="right-drawer"
+        title="Toggle drawer"
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" stroke-width="1.35" />
+          <path d="M10.25 2.5V13.5" stroke="currentColor" stroke-width="1.35" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Filters & Folder-Grouped Symbol Tree -->
+    <aside id="left-sidebar" class="sidebar-left" aria-label="Symbol explorer">
+      <div class="sidebar-sticky">
+        <div class="search-field">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.35" />
+            <path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+          </svg>
+          <input
+            id="symbol-search"
+            class="search-input"
+            type="search"
+            placeholder="Filter symbols"
+            aria-label="Filter symbols"
+          />
+          <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+        </div>
+
+        <div class="filter-group" aria-label="Node kinds">
+          <button class="filter-pill is-active" type="button" data-filter-node="file" aria-pressed="true">
+            <span class="dot dot-file"></span>Files
+          </button>
+          <button class="filter-pill is-active" type="button" data-filter-node="class" aria-pressed="true">
+            <span class="dot dot-class"></span>Classes
+          </button>
+          <button class="filter-pill is-active" type="button" data-filter-node="function" aria-pressed="true">
+            <span class="dot dot-function"></span>Functions
+          </button>
+        </div>
+
+        <div class="filter-group" aria-label="Edge kinds">
+          <button class="filter-pill is-active" type="button" data-filter-edge="calls" aria-pressed="true">Calls</button>
+          <button class="filter-pill is-active" type="button" data-filter-edge="imports" aria-pressed="true">Imports</button>
+          <button class="filter-pill is-active" type="button" data-filter-edge="contains" aria-pressed="true">Contains</button>
+        </div>
+
+        <div class="toggle-row">
+          <label class="switch-label">
+            <input id="toggle-hide-tests" type="checkbox" />
+            <span>Hide tests</span>
+          </label>
+          <label class="switch-label">
+            <input id="toggle-cluster-folder" type="checkbox" />
+            <span>Cluster folders</span>
+          </label>
+        </div>
+      </div>
+
+      <div id="symbol-tree" class="symbol-tree" role="tree" aria-label="Repository symbols">
+        <div class="empty-block">
+          <p class="empty-title">No symbols indexed yet</p>
+          <p class="empty-hint">Enter a repository path above and click Analyze to build the dependency tree.</p>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Center Spatial Canvas -->
+    <section id="canvas-pane" class="canvas-pane" aria-label="Dependency graph canvas">
+      <svg id="graph-svg" class="graph-svg" role="img" aria-label="Interactive dependency graph"></svg>
+
+      <div id="canvas-empty" class="canvas-empty">
+        <div class="canvas-empty-card">
+          <p class="canvas-empty-title">Deterministic codebase graph</p>
+          <p class="canvas-empty-copy">
+            Index a local Python repository or paste a path above to inspect calls, imports, blast radius, and exact line-level proofs.
+          </p>
+        </div>
+      </div>
+
+      <!-- Click-an-Edge Proof Popover -->
+      <div id="edge-proof-popover" class="edge-proof-popover" role="dialog" aria-label="Edge source proof" hidden>
+        <div class="popover-header">
+          <div class="popover-meta">
+            <span id="proof-edge-kind" class="kind-badge">calls</span>
+            <span id="proof-file-line" class="mono tabular">file.py:1</span>
+          </div>
+          <button id="close-proof-popover" class="icon-btn icon-btn-sm" type="button" aria-label="Close proof popover">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <div id="proof-endpoints" class="popover-endpoints mono"></div>
+        <pre id="proof-code-block" class="proof-code mono tabular"></pre>
+      </div>
+
+      <!-- Bottom-Left Collapsible Legend -->
+      <div id="canvas-legend" class="canvas-legend">
+        <button id="toggle-legend-btn" class="legend-toggle" type="button" aria-expanded="true" aria-controls="legend-items">
+          <span>Legend</span>
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <div id="legend-items" class="legend-items">
+          <span class="legend-item"><span class="dot dot-file"></span>File</span>
+          <span class="legend-item"><span class="dot dot-class"></span>Class</span>
+          <span class="legend-item"><span class="dot dot-function"></span>Function</span>
+          <span class="legend-item"><span class="dot dot-test"></span>Test</span>
+          <span class="legend-item"><span class="dot dot-blast"></span>Blast radius</span>
+          <span class="legend-item"><span class="dot dot-path"></span>Traced path</span>
+        </div>
+      </div>
+
+      <!-- Floating Bottom-Center Glassmorphic Dock -->
+      <div id="canvas-dock" class="canvas-dock" role="toolbar" aria-label="Canvas controls">
+        <button id="dock-reset-btn" class="dock-btn" type="button" title="Reset selection">Reset</button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button id="dock-zoom-in-btn" class="dock-btn icon-only" type="button" aria-label="Zoom in" title="Zoom in">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="dock-zoom-out-btn" class="dock-btn icon-only" type="button" aria-label="Zoom out" title="Zoom out">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="dock-fit-btn" class="dock-btn" type="button" title="Fit graph to view">Fit view</button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button id="dock-pause-btn" class="dock-btn" type="button" aria-pressed="false" title="Pause or resume layout">Pause</button>
+      </div>
+    </section>
+
+    <!-- Right Tabbed Drawer -->
+    <aside id="right-drawer" class="drawer-right" aria-label="Analysis drawer">
+      <div class="drawer-tabs" role="tablist" aria-label="Analysis views">
+        <button
+          id="tab-btn-inspector"
+          class="drawer-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-inspector"
+          data-tab="inspector"
+        >
+          Inspector
+        </button>
+        <button
+          id="tab-btn-health"
+          class="drawer-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-health"
+          data-tab="health"
+        >
+          Health X-Ray
+        </button>
+        <button
+          id="tab-btn-rag"
+          class="drawer-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-rag"
+          data-tab="rag"
+        >
+          Ask GraphRAG
+        </button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- Tab 1: Inspector + Blast Radius + Path Tracer -->
+        <section id="panel-inspector" class="drawer-panel is-active" role="tabpanel" aria-labelledby="tab-btn-inspector">
+          <div id="inspector-symbol-card" class="surface-card">
+            <div class="empty-block compact">
+              <p class="empty-title">No symbol selected</p>
+              <p class="empty-hint">Select a node on the canvas or symbol tree to inspect callers, tests, and complexity.</p>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <h2 class="section-title">Blast radius</h2>
+              <span id="impact-count-badge" class="metric-pill mono tabular">0</span>
+            </div>
+            <div id="inspector-impact-list" class="dense-list">
+              <p class="muted-note">Upstream callers appear here when a symbol is selected.</p>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <h2 class="section-title">Affected tests</h2>
+              <span id="tests-count-badge" class="metric-pill mono tabular">0</span>
+            </div>
+            <div id="inspector-tests-list" class="pill-wrap">
+              <p class="muted-note">No impacted tests computed yet.</p>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <h2 class="section-title">Trace path (A to B)</h2>
+            </div>
+            <div class="path-tracer-form">
+              <select id="path-from-select" class="select-input mono" aria-label="Source symbol">
+                <option value="">From symbol...</option>
+              </select>
+              <select id="path-to-select" class="select-input mono" aria-label="Target symbol">
+                <option value="">To symbol...</option>
+              </select>
+              <div class="path-actions">
+                <button id="trace-path-btn" class="primary-btn full-width" type="button">Trace path</button>
+                <button id="clear-path-btn" class="ghost-btn" type="button">Clear</button>
+              </div>
+              <div id="path-result" class="path-result" hidden></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Health X-Ray (Zerodha Kite Density) -->
+        <section id="panel-health" class="drawer-panel" role="tabpanel" aria-labelledby="tab-btn-health" hidden>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Circular imports</span>
+              <span id="kpi-cycles" class="kpi-value mono tabular text-alert">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Hub files</span>
+              <span id="kpi-hubs" class="kpi-value mono tabular">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">High complexity</span>
+              <span id="kpi-complexity" class="kpi-value mono tabular text-warn">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Dead code</span>
+              <span id="kpi-dead" class="kpi-value mono tabular">0</span>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <h2 class="section-title">Circular imports</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>Cycle</th>
+                    <th class="num-col">Len</th>
+                  </tr>
+                </thead>
+                <tbody id="health-cycles-body">
+                  <tr><td colspan="2" class="table-empty">No circular imports loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <h2 class="section-title">Hub files</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th class="num-col">Fan-in</th>
+                    <th class="num-col">Sym</th>
+                  </tr>
+                </thead>
+                <tbody id="health-hubs-body">
+                  <tr><td colspan="3" class="table-empty">No hub files loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <h2 class="section-title">High complexity</h2>
+              <label class="threshold-inline mono tabular">
+                <span>&ge;</span>
+                <input id="health-complexity-threshold" type="number" min="1" max="200" value="10" aria-label="Complexity threshold" />
+              </label>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th class="num-col">CC</th>
+                  </tr>
+                </thead>
+                <tbody id="health-complexity-body">
+                  <tr><td colspan="2" class="table-empty">No complexity findings loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <h2 class="section-title">Dead code candidates</h2>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th class="num-col">Line</th>
+                  </tr>
+                </thead>
+                <tbody id="health-dead-body">
+                  <tr><td colspan="2" class="table-empty">No dead code candidates loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Ask GraphRAG -->
+        <section id="panel-rag" class="drawer-panel rag-panel" role="tabpanel" aria-labelledby="tab-btn-rag" hidden>
+          <div id="rag-messages" class="rag-messages">
+            <div id="rag-handoff-card" class="surface-card">
+              <p class="card-heading">Ask GraphRAG about this repository</p>
+              <p class="card-copy">
+                Query architecture, call chains, and impact with deterministic subgraph grounding and clickable <code class="mono">file:line</code> citations.
+              </p>
+              <div id="rag-local-commands" class="handoff-commands" hidden>
+                <div class="cmd-row">
+                  <code id="cmd-serve-snippet" class="mono">uvx repograph serve</code>
+                  <button class="ghost-btn btn-xs" type="button" data-copy-target="cmd-serve-snippet">Copy</button>
+                </div>
+                <div class="cmd-row">
+                  <code id="cmd-mcp-snippet" class="mono">uvx repograph mcp</code>
+                  <button class="ghost-btn btn-xs" type="button" data-copy-target="cmd-mcp-snippet">Copy</button>
+                </div>
+              </div>
+            </div>
+
+            <details id="rag-byok-details" class="byok-drawer">
+              <summary class="byok-summary">Model endpoint settings (optional BYOK)</summary>
+              <div class="byok-fields">
+                <label class="field-stack">
+                  <span>Base URL</span>
+                  <input id="byok-base-url" class="text-input mono" type="url" placeholder="https://api.openai.com/v1" />
+                </label>
+                <label class="field-stack">
+                  <span>Model</span>
+                  <input id="byok-model" class="text-input mono" type="text" placeholder="gpt-4o-mini" />
+                </label>
+                <label class="field-stack">
+                  <span>API key (browser localStorage only)</span>
+                  <input id="byok-api-key" class="text-input mono" type="password" placeholder="sk-..." autocomplete="off" />
+                </label>
+              </div>
+            </details>
+          </div>
+
+          <form id="rag-form" class="rag-composer">
+            <textarea
+              id="rag-input"
+              class="rag-textarea"
+              rows="2"
+              placeholder="Ask how a module works or what breaks if a function changes..."
+              aria-label="Ask a question about the repository"
+            ></textarea>
+            <div class="rag-composer-bar">
+              <span class="rag-hint">Enter to send</span>
+              <button id="rag-send-btn" class="primary-btn" type="submit">Ask</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

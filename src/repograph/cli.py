@@ -134,5 +134,32 @@ def analyze_repo(
             typer.echo(f"  - {sym.id} ({sym.kind.value}, L{sym.start_line})")
 
 
+@app.command("serve")
+def serve_web(
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", "-d", help="SQLite database path to serve."),
+    ] = None,
+    host: Annotated[
+        str,
+        typer.Option("--host", "-h", help="Bind host for the web server."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", "-p", help="Bind port for the web server."),
+    ] = 8000,
+) -> None:
+    """Start the local RepoGraph FastAPI server and interactive web UI."""
+    import uvicorn
+
+    from repograph.api.app import create_app
+
+    settings = get_settings()
+    db_path = db if db is not None else settings.db_path
+    web_app = create_app(db_path=db_path, settings=settings)
+    typer.echo(f"Serving RepoGraph at http://{host}:{port} (db: {db_path})")
+    uvicorn.run(web_app, host=host, port=port, log_level="info")
+
+
 if __name__ == "__main__":
     app()

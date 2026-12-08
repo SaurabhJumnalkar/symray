@@ -197,6 +197,11 @@ class GraphStore:
         rows = self.conn.execute(sql, params).fetchall()
         return [self._row_to_node(r) for r in rows]
 
+    def get_edge(self, edge_id: int) -> DependencyEdge | None:
+        """Fetch a single dependency edge by its integer primary key."""
+        row = self.conn.execute("SELECT * FROM edges WHERE id = ?;", (edge_id,)).fetchone()
+        return self._row_to_edge(row) if row else None
+
     def get_edges(
         self,
         kind: EdgeKind | str | None = None,
