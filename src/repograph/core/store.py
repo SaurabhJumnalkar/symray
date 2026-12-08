@@ -22,9 +22,10 @@ class GraphStore:
         self.db_path = Path(db_path)
         if str(self.db_path) != ":memory:":
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path))
+        self.conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         self.conn.row_factory = sqlite3.Row
         self._closed = False
+        self._dirty = False
         self._configure_pragmas()
         self._init_schema()
 
@@ -35,11 +36,11 @@ class GraphStore:
         self.close()
 
     def close(self) -> None:
-        """Checkpoint WAL and close the SQLite connection cleanly."""
+        """Checkpoint WAL after writes and close the SQLite connection cleanly."""
         if self._closed:
             return
         try:
-            if str(self.db_path) != ":memory:":
+            if self._dirty and str(self.db_path) != ":memory:":
                 self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         except sqlite3.Error:
             pass
@@ -48,11 +49,22 @@ class GraphStore:
             self._closed = True
 
     def _configure_pragmas(self) -> None:
-        self.conn.execute("PRAGMA journal_mode=WAL;")
+        row = self.conn.execute("PRAGMA journal_mode;").fetchone()
+        current_mode = str(row[0]).lower() if row else ""
+        if current_mode != "wal":
+            self.conn.execute("PRAGMA journal_mode=WAL;")
         self.conn.execute("PRAGMA synchronous=NORMAL;")
         self.conn.execute("PRAGMA foreign_keys=ON;")
 
     def _init_schema(self) -> None:
+        existing = {
+            str(row[0])
+            for row in self.conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table';"
+            ).fetchall()
+        }
+        if {"repo_meta", "nodes", "edges"}.issubset(existing):
+            return
         with self.conn:
             self.conn.executescript(
                 """
@@ -154,6 +166,7 @@ class GraphStore:
                 """,
                 edge_rows,
             )
+        self._dirty = True
 
     def get_meta(self) -> RepoMeta:
         """Load repository metadata from SQLite."""

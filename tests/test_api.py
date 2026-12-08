@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
+import subprocess
+import sys
 from pathlib import Path
 
+import httpx
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -54,6 +58,13 @@ def test_static_ui_shell_routes(tmp_path: Path) -> None:
     assert js_res.status_code == 200
     assert "repograph_theme" in js_res.text
     assert "/api/status" in js_res.text
+    assert "/api/graph" in js_res.text
+    assert "/api/impact/" in js_res.text
+    assert "/api/path" in js_res.text
+    assert "/api/health" in js_res.text
+    assert "encodePathSegments" in js_res.text
+    assert "graph-edge-hit" in js_res.text
+    assert "clearSelection" in js_res.text
 
 
 def test_empty_database_endpoints(tmp_path: Path) -> None:
@@ -260,3 +271,40 @@ def test_cli_serve_help() -> None:
     assert "--db" in res.output
     assert "--host" in res.output
     assert "--port" in res.output
+
+
+def test_python_module_entrypoint() -> None:
+    proc = subprocess.run(
+        [sys.executable, "-m", "repograph", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "repograph" in proc.stdout.lower()
+    assert "serve" in proc.stdout
+
+
+def test_concurrent_requests_thread_safety(tmp_path: Path) -> None:
+    db_path = tmp_path / "concurrent.db"
+    app = create_app(db_path=db_path, settings=Settings(db_path=db_path))
+
+    client = TestClient(app)
+    assert client.post("/api/index", json={"path": str(SAMPLE_REPO)}).status_code == 200
+
+    async def burst() -> list[int]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            urls = [
+                "/api/status",
+                "/api/graph",
+                "/api/health?complexity_threshold=10",
+                "/api/impact/pkg/sub/helper.py",
+                "/api/impact/hub.py::normalize_token",
+                "/api/path?from=cli_entry.py::dispatch&to=hub.py::normalize_token",
+            ] * 4
+            responses = await asyncio.gather(*(ac.get(url) for url in urls))
+            return [r.status_code for r in responses]
+
+    statuses = asyncio.run(burst())
+    assert all(code == 200 for code in statuses), statuses

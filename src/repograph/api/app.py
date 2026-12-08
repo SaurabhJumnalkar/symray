@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -99,13 +98,9 @@ class IndexResponse(BaseModel):
     cached: bool = False
 
 
-def get_store(request: Request) -> Iterator[GraphStore]:
-    """Open a request-scoped GraphStore and close it cleanly in a finally block."""
-    store = GraphStore(request.app.state.db_path)
-    try:
-        yield store
-    finally:
-        store.close()
+def _open_store(request: Request) -> GraphStore:
+    """Open a GraphStore bound to the active request's worker thread."""
+    return GraphStore(request.app.state.db_path)
 
 
 def _normalize_subdir(subdir: str) -> str:
@@ -135,6 +130,23 @@ def _build_folder_clusters(nodes: list[SymbolNode]) -> list[FolderCluster]:
     return clusters
 
 
+def _read_local_source_lines(meta: RepoMeta, file_path: str) -> list[str] | None:
+    """Safely read UTF-8 source lines from a local repository root, or return None."""
+    source_url = meta.source_url.strip()
+    if not source_url or source_url.lower().startswith(("http://", "https://")):
+        return None
+    try:
+        repo_root = Path(source_url).resolve()
+        if not repo_root.is_dir():
+            return None
+        candidate = (repo_root / file_path).resolve()
+        if not candidate.is_relative_to(repo_root) or not candidate.is_file():
+            return None
+        return candidate.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+
+
 def _read_context_lines(
     meta: RepoMeta,
     file_path: str,
@@ -143,27 +155,18 @@ def _read_context_lines(
     radius: int = 3,
 ) -> list[ProofContextLine]:
     """Read safe surrounding source lines for a local repository proof location."""
-    source_url = meta.source_url.strip()
-    if source_url and not source_url.lower().startswith(("http://", "https://")):
-        try:
-            repo_root = Path(source_url).resolve()
-            if repo_root.is_dir():
-                candidate = (repo_root / file_path).resolve()
-                if candidate.is_relative_to(repo_root) and candidate.is_file():
-                    lines = candidate.read_text(encoding="utf-8", errors="replace").splitlines()
-                    if 1 <= source_line <= len(lines):
-                        start = max(1, source_line - radius)
-                        end = min(len(lines), source_line + radius)
-                        return [
-                            ProofContextLine(
-                                line=ln,
-                                text=lines[ln - 1],
-                                is_target=(ln == source_line),
-                            )
-                            for ln in range(start, end + 1)
-                        ]
-        except OSError:
-            pass
+    lines = _read_local_source_lines(meta, file_path)
+    if lines is not None and 1 <= source_line <= len(lines):
+        start = max(1, source_line - radius)
+        end = min(len(lines), source_line + radius)
+        return [
+            ProofContextLine(
+                line=ln,
+                text=lines[ln - 1],
+                is_target=(ln == source_line),
+            )
+            for ln in range(start, end + 1)
+        ]
 
     if source_line > 0 and snippet:
         return [ProofContextLine(line=source_line, text=snippet, is_target=True)]
@@ -188,17 +191,26 @@ def create_app(
 
     application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    @application.middleware("http")
+    async def no_store_shell_assets(request: Request, call_next):
+        response = await call_next(request)
+        if request.url.path == "/" or request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
     @application.get("/", include_in_schema=False)
     def serve_index() -> FileResponse:
-        return FileResponse(INDEX_HTML, media_type="text/html")
+        return FileResponse(
+            INDEX_HTML,
+            media_type="text/html",
+            headers={"Cache-Control": "no-store"},
+        )
 
     @application.get("/api/status", response_model=StatusResponse)
-    def api_status(
-        request: Request,
-        store: Annotated[GraphStore, Depends(get_store)],
-    ) -> StatusResponse:
-        meta = store.get_meta()
-        node_count, edge_count = store.counts()
+    def api_status(request: Request) -> StatusResponse:
+        with _open_store(request) as store:
+            meta = store.get_meta()
+            node_count, edge_count = store.counts()
         return StatusResponse(
             public_mode=bool(request.app.state.settings.public_mode),
             repo_meta=meta,
@@ -208,29 +220,30 @@ def create_app(
 
     @application.get("/api/graph", response_model=GraphResponse)
     def api_graph(
-        store: Annotated[GraphStore, Depends(get_store)],
+        request: Request,
         hide_tests: Annotated[bool, Query()] = False,
         subdir: Annotated[str, Query()] = "",
         cluster: Annotated[bool, Query()] = False,
     ) -> GraphResponse:
-        meta = store.get_meta()
-        nodes = store.get_nodes(hide_tests=hide_tests)
+        with _open_store(request) as store:
+            meta = store.get_meta()
+            nodes = store.get_nodes(hide_tests=hide_tests)
 
-        norm_subdir = _normalize_subdir(subdir)
-        if norm_subdir:
-            prefix = f"{norm_subdir}/"
-            nodes = [
-                n
-                for n in nodes
-                if n.file_path == norm_subdir or n.file_path.startswith(prefix)
+            norm_subdir = _normalize_subdir(subdir)
+            if norm_subdir:
+                prefix = f"{norm_subdir}/"
+                nodes = [
+                    n
+                    for n in nodes
+                    if n.file_path == norm_subdir or n.file_path.startswith(prefix)
+                ]
+
+            allowed_ids = {n.id for n in nodes}
+            edges = [
+                e
+                for e in store.get_edges(hide_tests=hide_tests)
+                if e.source_id in allowed_ids and e.target_id in allowed_ids
             ]
-
-        allowed_ids = {n.id for n in nodes}
-        edges = [
-            e
-            for e in store.get_edges(hide_tests=hide_tests)
-            if e.source_id in allowed_ids and e.target_id in allowed_ids
-        ]
         clusters = _build_folder_clusters(nodes) if cluster else []
 
         return GraphResponse(
@@ -241,21 +254,20 @@ def create_app(
         )
 
     @application.get("/api/edge/{edge_id}/proof", response_model=EdgeProofResponse)
-    def api_edge_proof(
-        edge_id: int,
-        store: Annotated[GraphStore, Depends(get_store)],
-    ) -> EdgeProofResponse:
-        edge = store.get_edge(edge_id)
-        if edge is None or edge.id is None:
-            raise HTTPException(status_code=404, detail=f"Edge not found: {edge_id}")
+    def api_edge_proof(edge_id: int, request: Request) -> EdgeProofResponse:
+        with _open_store(request) as store:
+            edge = store.get_edge(edge_id)
+            if edge is None or edge.id is None:
+                raise HTTPException(status_code=404, detail=f"Edge not found: {edge_id}")
 
-        source_node = store.get_node(edge.source_id)
-        file_path = (
-            source_node.file_path
-            if source_node is not None
-            else edge.source_id.split("::", 1)[0]
-        )
-        meta = store.get_meta()
+            source_node = store.get_node(edge.source_id)
+            file_path = (
+                source_node.file_path
+                if source_node is not None
+                else edge.source_id.split("::", 1)[0]
+            )
+            meta = store.get_meta()
+
         context_lines = _read_context_lines(
             meta=meta,
             file_path=file_path,
@@ -276,35 +288,34 @@ def create_app(
     @application.get("/api/impact/{symbol_id:path}", response_model=ImpactResult)
     def api_impact(
         symbol_id: str,
-        store: Annotated[GraphStore, Depends(get_store)],
+        request: Request,
         max_depth: Annotated[int, Query(ge=1, le=20)] = 5,
     ) -> ImpactResult:
-        try:
-            return GraphAnalyzer(store).get_impact(symbol_id, max_depth=max_depth)
-        except SymbolNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        with _open_store(request) as store:
+            try:
+                return GraphAnalyzer(store).get_impact(symbol_id, max_depth=max_depth)
+            except SymbolNotFoundError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @application.get("/api/path", response_model=PathTrace)
     def api_path(
-        store: Annotated[GraphStore, Depends(get_store)],
+        request: Request,
         source_id: Annotated[str, Query(alias="from", min_length=1)],
         target_id: Annotated[str, Query(alias="to", min_length=1)],
     ) -> PathTrace:
-        return GraphAnalyzer(store).trace_path(source_id, target_id)
+        with _open_store(request) as store:
+            return GraphAnalyzer(store).trace_path(source_id, target_id)
 
     @application.get("/api/health", response_model=HealthReport)
     def api_health(
-        store: Annotated[GraphStore, Depends(get_store)],
+        request: Request,
         complexity_threshold: Annotated[int, Query(ge=1, le=200)] = 10,
     ) -> HealthReport:
-        return GraphAnalyzer(store).analyze_health(complexity_threshold=complexity_threshold)
+        with _open_store(request) as store:
+            return GraphAnalyzer(store).analyze_health(complexity_threshold=complexity_threshold)
 
     @application.post("/api/index", response_model=IndexResponse)
-    def api_index(
-        payload: IndexRequest,
-        request: Request,
-        store: Annotated[GraphStore, Depends(get_store)],
-    ) -> IndexResponse:
+    def api_index(payload: IndexRequest, request: Request) -> IndexResponse:
         app_settings: Settings = request.app.state.settings
         raw_target = (payload.path or payload.url or payload.target or "").strip()
         if not raw_target:
@@ -345,8 +356,9 @@ def create_app(
             subdir="",
             indexed_at=datetime.now(UTC).isoformat(),
         )
-        store.save_graph(meta, result)
-        node_count, edge_count = store.counts()
+        with _open_store(request) as store:
+            store.save_graph(meta, result)
+            node_count, edge_count = store.counts()
         return IndexResponse(
             status="ok",
             repo_meta=meta,

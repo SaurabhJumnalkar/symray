@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RepoGraph — Codebase Dependency Intelligence</title>
+  <link rel="icon" href="data:," />
   <script>
     (function () {
       try {
@@ -23,7 +24,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=3b" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -57,22 +58,29 @@
     </div>
 
     <div class="topbar-center">
-      <form id="index-form" class="command-pill" autocomplete="off">
-        <svg class="command-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M2.5 4.25C2.5 3.42 3.17 2.75 4 2.75H6.5L7.85 4.25H12C12.83 4.25 13.5 4.92 13.5 5.75V11.75C13.5 12.58 12.83 13.25 12 13.25H4C3.17 13.25 2.5 12.58 2.5 11.75V4.25Z" stroke="currentColor" stroke-width="1.35" />
-        </svg>
-        <input
-          id="repo-input"
-          class="command-input mono"
-          type="text"
-          placeholder="Local path or GitHub URL (owner/repo)"
-          aria-label="Repository path or GitHub URL"
-        />
-        <span id="header-progress" class="header-progress" hidden aria-hidden="true">
-          <span class="spinner"></span>
-        </span>
-        <button id="analyze-btn" class="primary-btn" type="submit">Analyze</button>
-      </form>
+      <div class="command-bar-wrap">
+        <form id="index-form" class="command-pill" autocomplete="off">
+          <svg class="command-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 4.25C2.5 3.42 3.17 2.75 4 2.75H6.5L7.85 4.25H12C12.83 4.25 13.5 4.92 13.5 5.75V11.75C13.5 12.58 12.83 13.25 12 13.25H4C3.17 13.25 2.5 12.58 2.5 11.75V4.25Z" stroke="currentColor" stroke-width="1.35" />
+          </svg>
+          <input
+            id="repo-input"
+            name="repograph_repo_target"
+            class="command-input mono"
+            type="text"
+            placeholder="Local path or GitHub URL (owner/repo)"
+            aria-label="Repository path or GitHub URL"
+            autocomplete="off"
+            spellcheck="false"
+            data-lpignore="true"
+          />
+          <span id="header-progress" class="header-progress" hidden aria-hidden="true">
+            <span class="spinner"></span>
+          </span>
+          <button id="analyze-btn" class="primary-btn" type="submit">Analyze</button>
+        </form>
+        <button type="button" class="info-badge" data-info-key="analyze" aria-label="About Analyze bar">i</button>
+      </div>
     </div>
 
     <div class="topbar-right">
@@ -84,25 +92,28 @@
         <span class="counts-sep">edges</span>
       </div>
 
-      <div class="menu-anchor">
-        <button
-          id="export-menu-btn"
-          class="ghost-btn"
-          type="button"
-          aria-haspopup="menu"
-          aria-expanded="false"
-          aria-controls="export-dropdown"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M8 2.5V10M8 2.5L5.25 5.25M8 2.5L10.75 5.25M3 10.75V12.25C3 12.8 3.45 13.25 4 13.25H12C12.55 13.25 13 12.8 13 12.25V10.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>Export</span>
-        </button>
-        <div id="export-dropdown" class="dropdown-menu" role="menu" hidden>
-          <button id="export-svg-btn" class="dropdown-item" type="button" role="menuitem">Download SVG</button>
-          <button id="export-mmd-btn" class="dropdown-item" type="button" role="menuitem">Download Mermaid (.mmd)</button>
-          <button id="copy-share-btn" class="dropdown-item" type="button" role="menuitem">Copy share link</button>
+      <div class="control-with-info">
+        <div class="menu-anchor">
+          <button
+            id="export-menu-btn"
+            class="ghost-btn"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="export-dropdown"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.5V10M8 2.5L5.25 5.25M8 2.5L10.75 5.25M3 10.75V12.25C3 12.8 3.45 13.25 4 13.25H12C12.55 13.25 13 12.8 13 12.25V10.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Export</span>
+          </button>
+          <div id="export-dropdown" class="dropdown-menu" role="menu" hidden>
+            <button id="export-svg-btn" class="dropdown-item" type="button" role="menuitem">Download SVG</button>
+            <button id="export-mmd-btn" class="dropdown-item" type="button" role="menuitem">Download Mermaid (.mmd)</button>
+            <button id="copy-share-btn" class="dropdown-item" type="button" role="menuitem">Copy share link</button>
+          </div>
         </div>
+        <button type="button" class="info-badge" data-info-key="export" aria-label="About Export menu">i</button>
       </div>
 
       <button
@@ -160,12 +171,22 @@
           </svg>
           <input
             id="symbol-search"
+            name="repograph_symbol_filter"
             class="search-input"
-            type="search"
+            type="text"
             placeholder="Filter symbols"
             aria-label="Filter symbols"
+            autocomplete="one-time-code"
+            spellcheck="false"
+            data-lpignore="true"
+            readonly
           />
           <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+        </div>
+
+        <div class="sidebar-subhead">
+          <span>Filters</span>
+          <button type="button" class="info-badge" data-info-key="filters" aria-label="About node and edge filters">i</button>
         </div>
 
         <div class="filter-group" aria-label="Node kinds">
@@ -187,15 +208,26 @@
         </div>
 
         <div class="toggle-row">
-          <label class="switch-label">
-            <input id="toggle-hide-tests" type="checkbox" />
-            <span>Hide tests</span>
-          </label>
-          <label class="switch-label">
-            <input id="toggle-cluster-folder" type="checkbox" />
-            <span>Cluster folders</span>
-          </label>
+          <div class="toggle-item">
+            <label class="switch-label">
+              <input id="toggle-hide-tests" type="checkbox" />
+              <span>Hide tests</span>
+            </label>
+            <button type="button" class="info-badge" data-info-key="hide-tests" aria-label="About Hide tests">i</button>
+          </div>
+          <div class="toggle-item">
+            <label class="switch-label">
+              <input id="toggle-cluster-folder" type="checkbox" />
+              <span>Cluster folders</span>
+            </label>
+            <button type="button" class="info-badge" data-info-key="cluster-folders" aria-label="About Cluster folders">i</button>
+          </div>
         </div>
+      </div>
+
+      <div class="sidebar-tree-head">
+        <span>Symbol tree</span>
+        <button type="button" class="info-badge" data-info-key="symbol-tree" aria-label="About Symbol tree">i</button>
       </div>
 
       <div id="symbol-tree" class="symbol-tree" role="tree" aria-label="Repository symbols">
@@ -238,19 +270,45 @@
 
       <!-- Bottom-Left Collapsible Legend -->
       <div id="canvas-legend" class="canvas-legend">
-        <button id="toggle-legend-btn" class="legend-toggle" type="button" aria-expanded="true" aria-controls="legend-items">
-          <span>Legend</span>
-          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-        <div id="legend-items" class="legend-items">
-          <span class="legend-item"><span class="dot dot-file"></span>File</span>
-          <span class="legend-item"><span class="dot dot-class"></span>Class</span>
-          <span class="legend-item"><span class="dot dot-function"></span>Function</span>
-          <span class="legend-item"><span class="dot dot-test"></span>Test</span>
-          <span class="legend-item"><span class="dot dot-blast"></span>Blast radius</span>
-          <span class="legend-item"><span class="dot dot-path"></span>Traced path</span>
+        <div class="legend-header">
+          <button id="toggle-legend-btn" class="legend-toggle" type="button" aria-expanded="true" aria-controls="legend-items">
+            <span>Legend</span>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button type="button" class="info-badge" data-info-key="canvas-proof" aria-label="About Graph and Edge proof">i</button>
+        </div>
+        <div id="legend-items" class="legend-panel">
+          <div class="legend-items">
+            <span class="legend-item"><span class="dot dot-file"></span>File</span>
+            <span class="legend-item"><span class="dot dot-class"></span>Class</span>
+            <span class="legend-item"><span class="dot dot-function"></span>Function</span>
+            <span class="legend-item"><span class="dot dot-test"></span>Test</span>
+          </div>
+          <div class="legend-section">
+            <div class="legend-section-title">Selection &amp; Edge Highlights</div>
+            <div class="legend-edge-list">
+              <span class="legend-item" title="Upstream callers and importers that depend on the selected node">
+                <svg class="edge-swatch edge-swatch-blast" width="18" height="8" viewBox="0 0 18 8" fill="none" aria-hidden="true">
+                  <path d="M1 4H15M12 1.5L15.5 4L12 6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Upstream blast radius</span>
+              </span>
+              <span class="legend-item" title="Direct outgoing calls, imports, or contained symbols of the selected node">
+                <svg class="edge-swatch edge-swatch-connected" width="18" height="8" viewBox="0 0 18 8" fill="none" aria-hidden="true">
+                  <path d="M1 4H15M12 1.5L15.5 4L12 6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Direct links &amp; children</span>
+              </span>
+              <span class="legend-item" title="Shortest directed call/import chain between A and B">
+                <svg class="edge-swatch edge-swatch-path" width="18" height="8" viewBox="0 0 18 8" fill="none" aria-hidden="true">
+                  <path d="M1 4H15M12 1.5L15.5 4L12 6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Traced path (A to B)</span>
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -272,6 +330,8 @@
         <span class="dock-divider" aria-hidden="true"></span>
         <button id="dock-pause-btn" class="dock-btn" type="button" aria-pressed="false" title="Pause or resume layout">Pause</button>
       </div>
+
+      <div id="status-toast" class="status-toast" role="status" aria-live="polite" hidden></div>
     </section>
 
     <!-- Right Tabbed Drawer -->
@@ -324,7 +384,10 @@
 
           <div class="panel-section">
             <div class="section-head">
-              <h2 class="section-title">Blast radius</h2>
+              <span class="title-with-info">
+                <h2 class="section-title">Blast radius</h2>
+                <button type="button" class="info-badge" data-info-key="blast-radius" aria-label="About Blast radius">i</button>
+              </span>
               <span id="impact-count-badge" class="metric-pill mono tabular">0</span>
             </div>
             <div id="inspector-impact-list" class="dense-list">
@@ -334,7 +397,10 @@
 
           <div class="panel-section">
             <div class="section-head">
-              <h2 class="section-title">Affected tests</h2>
+              <span class="title-with-info">
+                <h2 class="section-title">Affected tests</h2>
+                <button type="button" class="info-badge" data-info-key="affected-tests" aria-label="About Affected tests">i</button>
+              </span>
               <span id="tests-count-badge" class="metric-pill mono tabular">0</span>
             </div>
             <div id="inspector-tests-list" class="pill-wrap">
@@ -344,7 +410,10 @@
 
           <div class="panel-section">
             <div class="section-head">
-              <h2 class="section-title">Trace path (A to B)</h2>
+              <span class="title-with-info">
+                <h2 class="section-title">Trace path (A to B)</h2>
+                <button type="button" class="info-badge" data-info-key="trace-path" aria-label="About Trace path">i</button>
+              </span>
             </div>
             <div class="path-tracer-form">
               <select id="path-from-select" class="select-input mono" aria-label="Source symbol">
@@ -385,7 +454,10 @@
 
           <div class="panel-section">
             <div class="section-head">
-              <h2 class="section-title">Circular imports</h2>
+              <span class="title-with-info">
+                <h2 class="section-title">Circular imports</h2>
+                <button type="button" class="info-badge" data-info-key="circular-imports" aria-label="About Circular imports">i</button>
+              </span>
             </div>
             <div class="table-wrap">
               <table class="hairline-table">
@@ -404,7 +476,10 @@
 
           <div class="panel-section">
             <div class="section-head">
-              <h2 class="section-title">Hub files</h2>
+              <span class="title-with-info">
+                <h2 class="section-title">Hub files</h2>
+                <button type="button" class="info-badge" data-info-key="hub-files" aria-label="About Hub files">i</button>
+              </span>
             </div>
             <div class="table-wrap">
               <table class="hairline-table">
@@ -424,7 +499,10 @@
 
           <div class="panel-section">
             <div class="section-head">
-              <h2 class="section-title">High complexity</h2>
+              <span class="title-with-info">
+                <h2 class="section-title">High complexity</h2>
+                <button type="button" class="info-badge" data-info-key="high-complexity" aria-label="About High complexity">i</button>
+              </span>
               <label class="threshold-inline mono tabular">
                 <span>&ge;</span>
                 <input id="health-complexity-threshold" type="number" min="1" max="200" value="10" aria-label="Complexity threshold" />
@@ -447,7 +525,10 @@
 
           <div class="panel-section">
             <div class="section-head">
-              <h2 class="section-title">Dead code candidates</h2>
+              <span class="title-with-info">
+                <h2 class="section-title">Dead code candidates</h2>
+                <button type="button" class="info-badge" data-info-key="dead-code" aria-label="About Dead code candidates">i</button>
+              </span>
             </div>
             <div class="table-wrap">
               <table class="hairline-table">
@@ -469,7 +550,10 @@
         <section id="panel-rag" class="drawer-panel rag-panel" role="tabpanel" aria-labelledby="tab-btn-rag" hidden>
           <div id="rag-messages" class="rag-messages">
             <div id="rag-handoff-card" class="surface-card">
-              <p class="card-heading">Ask GraphRAG about this repository</p>
+              <div class="section-head">
+                <p class="card-heading">Ask GraphRAG about this repository</p>
+                <button type="button" class="info-badge" data-info-key="ask-graphrag" aria-label="About Ask GraphRAG">i</button>
+              </div>
               <p class="card-copy">
                 Query architecture, call chains, and impact with deterministic subgraph grounding and clickable <code class="mono">file:line</code> citations.
               </p>
@@ -522,7 +606,9 @@
     </aside>
   </main>
 
+  <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
+
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=3b"></script>
 </body>
 </html>
