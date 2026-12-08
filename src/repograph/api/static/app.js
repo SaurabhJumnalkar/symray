@@ -1,4 +1,4 @@
-/* RepoGraph Interactive Web UI — Phase 3B (D3 Graph, Live Bindings & Exports) */
+/* RepoGraph Interactive Web UI — Phase 4 (GitHub Ingestion, Caching, URL-Swap & PR Impact) */
 
 (function () {
   "use strict";
@@ -28,6 +28,9 @@
     selectedNodeId: null,
     impactNodeIds: new Set(),
     impactEdgeIds: new Set(),
+    prResult: null,
+    prChangedNodeIds: new Set(),
+    prBlastNodeIds: new Set(),
     pathNodeIds: new Set(),
     pathEdgeIds: new Set(),
     cycleFileSet: new Set(),
@@ -77,6 +80,7 @@
     exportSvgBtn: document.getElementById("export-svg-btn"),
     exportMmdBtn: document.getElementById("export-mmd-btn"),
     copyShareBtn: document.getElementById("copy-share-btn"),
+    purgeCacheWrap: document.getElementById("purge-cache-wrap"),
     purgeCacheBtn: document.getElementById("purge-cache-btn"),
 
     symbolSearch: document.getElementById("symbol-search"),
@@ -104,6 +108,12 @@
     dockPauseBtn: document.getElementById("dock-pause-btn"),
     statusToast: document.getElementById("status-toast"),
 
+    prImpactSection: document.getElementById("pr-impact-section"),
+    clearPrImpactBtn: document.getElementById("clear-pr-impact-btn"),
+    prImpactSummary: document.getElementById("pr-impact-summary"),
+    prChangedList: document.getElementById("pr-changed-list"),
+    prBlastList: document.getElementById("pr-blast-list"),
+    prTestsList: document.getElementById("pr-tests-list"),
     inspectorCard: document.getElementById("inspector-symbol-card"),
     impactCountBadge: document.getElementById("impact-count-badge"),
     impactList: document.getElementById("inspector-impact-list"),
@@ -135,9 +145,21 @@
   const FEATURE_INFO = {
     analyze: {
       title: "Repository Analyzer",
-      what: "Parses Python files via AST into symbols and proof-backed call/import edges.",
-      how: "Paste a local repo directory path and click Analyze to re-index the graph.",
-      example: "tests/fixtures/sample_repo",
+      what: "Indexes local Python directories or public GitHub URLs (repo, tree/branch/subdir, or pull requests) into a dependency graph.",
+      how: "Paste a local path, GitHub URL, or owner/repo shorthand above, or swap github.com for this host in your browser URL.",
+      example: "https://github.com/psf/requests",
+    },
+    "purge-cache": {
+      title: "Purge Snapshot Cache",
+      what: "Removes cached commit-SHA SQLite snapshots for the active GitHub repository.",
+      how: "Click Purge cache to evict stored snapshots so the next Analyze fetches fresh code from GitHub.",
+      example: "DELETE /api/cache/owner/repo",
+    },
+    "pr-impact": {
+      title: "PR Blast Radius",
+      what: "Maps changed Python files in a Pull Request to symbols and computes aggregated upstream callers and impacted tests.",
+      how: "Paste a GitHub /pull/<id> URL above or open /owner/repo/pull/<id> to inspect PR risk.",
+      example: "https://github.com/owner/repo/pull/42",
     },
     export: {
       title: "Export & Share",
@@ -462,6 +484,105 @@
   }
 
   /* ------------------------------------------------------------------------
+     GitHub URL-Swap & Meta Helpers
+     ------------------------------------------------------------------------ */
+
+  const RESERVED_SWAP_PREFIXES = new Set(["api", "static", "docs", "redoc", "openapi.json", "favicon.ico"]);
+
+  function parseOwnerRepoFromMeta() {
+    const src = String(state.meta?.source_url || "").trim();
+    if (src.toLowerCase().startsWith("https://github.com/")) {
+      const parts = src.slice("https://github.com/".length).split("/").filter(Boolean);
+      if (parts.length >= 2) {
+        return { owner: parts[0], repo: parts[1] };
+      }
+    }
+    const name = String(state.meta?.repo_name || "").trim();
+    if (name.includes("/") && !name.includes("\\")) {
+      const parts = name.split("/").filter(Boolean);
+      if (parts.length === 2) {
+        return { owner: parts[0], repo: parts[1] };
+      }
+    }
+    return null;
+  }
+
+  function swapPathFromMeta(meta, prMeta = null) {
+    if (prMeta && prMeta.owner && prMeta.repo && prMeta.number) {
+      return `/${encodeURIComponent(prMeta.owner)}/${encodeURIComponent(prMeta.repo)}/pull/${prMeta.number}`;
+    }
+    const src = String(meta?.source_url || "").trim();
+    if (!src.toLowerCase().startsWith("https://github.com/")) {
+      return "/";
+    }
+    try {
+      const u = new URL(src);
+      return u.pathname || "/";
+    } catch (_err) {
+      return "/";
+    }
+  }
+
+  function replaceBrowserPath(nextPath, keepQuery = false) {
+    const cleanPath = nextPath && nextPath.startsWith("/") ? nextPath : "/";
+    const search = keepQuery ? window.location.search : "";
+    window.history.replaceState(null, "", `${cleanPath}${search}`);
+  }
+
+  function parseUrlSwapLocation() {
+    const parts = window.location.pathname.split("/").filter(Boolean);
+    if (parts.length < 2) return null;
+    if (RESERVED_SWAP_PREFIXES.has(parts[0].toLowerCase())) return null;
+
+    const owner = decodeURIComponent(parts[0]);
+    const repo = decodeURIComponent(parts[1]);
+    if (parts.length === 2) {
+      return {
+        type: "repo",
+        owner,
+        repo,
+        url: `https://github.com/${owner}/${repo}`,
+      };
+    }
+    if (parts[2] === "pull" && parts.length >= 4 && /^\d+$/.test(parts[3])) {
+      return {
+        type: "pull",
+        owner,
+        repo,
+        prNumber: Number.parseInt(parts[3], 10),
+        url: `https://github.com/${owner}/${repo}/pull/${parts[3]}`,
+      };
+    }
+    if (parts[2] === "tree" && parts.length >= 4) {
+      const tail = parts.slice(3).map((seg) => decodeURIComponent(seg)).join("/");
+      return {
+        type: "tree",
+        owner,
+        repo,
+        url: `https://github.com/${owner}/${repo}/tree/${tail}`,
+      };
+    }
+    return null;
+  }
+
+  function isPullRequestInput(raw) {
+    return /\/pull\/\d+(?:\/(?:files|commits|checks))?\/?$/i.test(String(raw || "").trim());
+  }
+
+  function isGitHubInput(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return false;
+    if (/^(?:https?:\/\/)?(?:www\.)?github\.com\//i.test(text)) return true;
+    if (text.includes("\\") || text.startsWith("/") || text.startsWith("./") || text.startsWith("../") || /^[A-Za-z]:/.test(text)) {
+      return false;
+    }
+    const parts = text.split("/").filter(Boolean);
+    if (parts.length === 2) return true;
+    if (parts.length >= 4 && (parts[2] === "tree" || parts[2] === "pull")) return true;
+    return false;
+  }
+
+  /* ------------------------------------------------------------------------
      Data Loading (/api/status, /api/graph, /api/health, POST /api/index)
      ------------------------------------------------------------------------ */
 
@@ -480,7 +601,10 @@
       els.repoBadge.textContent = name || "Unindexed";
       els.repoBadge.title = state.meta.source_url || name || "No repository indexed";
     }
-    if (els.purgeCacheBtn) els.purgeCacheBtn.hidden = !state.publicMode;
+    const ghOwnerRepo = parseOwnerRepoFromMeta();
+    const showPurge = Boolean(ghOwnerRepo) || state.publicMode;
+    if (els.purgeCacheWrap) els.purgeCacheWrap.hidden = !showPurge;
+    if (els.purgeCacheBtn) els.purgeCacheBtn.disabled = !ghOwnerRepo;
     if (els.ragLocalCommands) els.ragLocalCommands.hidden = !state.publicMode;
   }
 
@@ -523,39 +647,219 @@
     renderHealthReport();
   }
 
-  async function handleIndexSubmit(event) {
-    event.preventDefault();
-    const rawPath = (els.repoInput?.value || "").trim();
-    if (!rawPath) {
-      showToast("Enter a local repository path to analyze.", true);
-      return;
+  function clearPrImpact(updateHighlights = true) {
+    state.prResult = null;
+    state.prChangedNodeIds.clear();
+    state.prBlastNodeIds.clear();
+    if (els.prImpactSection) els.prImpactSection.hidden = true;
+    if (updateHighlights) applyGraphHighlights();
+  }
+
+  function renderPrImpact(result) {
+    state.prResult = result;
+    state.prChangedNodeIds = new Set((result.changed_symbols || []).map((n) => n.id));
+    state.prBlastNodeIds = new Set((result.blast_radius || []).map((n) => n.id));
+
+    if (!els.prImpactSection) return;
+    els.prImpactSection.hidden = false;
+
+    const pr = result.pr_meta || {};
+    if (els.prImpactSummary) {
+      const changedFilesCount = (result.changed_files || []).length;
+      const blastCount = (result.blast_radius || []).length;
+      const testsCount = (result.affected_tests || []).length;
+      const cyclesCount = (result.new_cycles || []).length;
+      els.prImpactSummary.innerHTML =
+        `<div class="pr-meta-row mono tabular">` +
+        `<span>PR #${pr.number || "?"} (${escapeHtml(pr.state || "open")})</span>` +
+        `<span>${escapeHtml(pr.head_ref || "")} -&gt; ${escapeHtml(pr.base_ref || "")}</span>` +
+        `</div>` +
+        `<p class="pr-title">${escapeHtml(pr.title || "Pull Request")}</p>` +
+        `<div class="pr-stats-row mono tabular">` +
+        `<span class="pr-stat-chip">${changedFilesCount} .py files</span>` +
+        `<span class="pr-stat-chip is-blast">${blastCount} impacted</span>` +
+        `<span class="pr-stat-chip">${testsCount} tests</span>` +
+        `<span class="pr-stat-chip">${cyclesCount} cycles</span>` +
+        `</div>`;
+    }
+
+    if (els.prChangedList) {
+      els.prChangedList.innerHTML = "";
+      const changed = result.changed_symbols || [];
+      if (changed.length === 0) {
+        els.prChangedList.innerHTML = '<p class="muted-note">No changed Python symbols matched in graph.</p>';
+      } else {
+        changed.slice(0, 40).forEach((sym) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "impact-row";
+          btn.title = sym.id;
+          btn.innerHTML = `<span class="impact-id mono">${escapeHtml(sym.id)}</span>` +
+            `<span class="kind-badge" data-kind="${sym.is_test ? "test" : sym.kind}">${escapeHtml(sym.kind)}</span>`;
+          btn.addEventListener("click", () => {
+            selectNode(sym.id, { panTo: true, switchToInspector: true });
+          });
+          els.prChangedList.appendChild(btn);
+        });
+      }
+    }
+
+    if (els.prBlastList) {
+      els.prBlastList.innerHTML = "";
+      const blast = result.blast_radius || [];
+      const depthMap = result.depth_map || {};
+      if (blast.length === 0) {
+        els.prBlastList.innerHTML = '<p class="muted-note">No upstream dependents affected.</p>';
+      } else {
+        blast.slice(0, 50).forEach((node) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "impact-row";
+          btn.title = node.id;
+          const idSpan = document.createElement("span");
+          idSpan.className = "impact-id mono";
+          idSpan.textContent = node.id;
+          const depthSpan = document.createElement("span");
+          depthSpan.className = "impact-depth mono tabular";
+          depthSpan.textContent = `d${depthMap[node.id] ?? 1}`;
+          btn.appendChild(idSpan);
+          btn.appendChild(depthSpan);
+          btn.addEventListener("click", () => {
+            selectNode(node.id, { panTo: true, switchToInspector: true });
+          });
+          els.prBlastList.appendChild(btn);
+        });
+      }
+    }
+
+    if (els.prTestsList) {
+      els.prTestsList.innerHTML = "";
+      const tests = result.affected_tests || [];
+      if (tests.length === 0) {
+        els.prTestsList.innerHTML = '<p class="muted-note">No affected tests mapped.</p>';
+      } else {
+        tests.forEach((t) => {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "test-pill mono";
+          pill.textContent = t.name;
+          pill.title = t.id;
+          pill.addEventListener("click", () => {
+            selectNode(t.id, { panTo: true, switchToInspector: true });
+          });
+          els.prTestsList.appendChild(pill);
+        });
+      }
+    }
+  }
+
+  async function runIndexOrPr(rawTarget, options = {}) {
+    const { preserveQuery = false } = options;
+    const trimmed = String(rawTarget || "").trim();
+    if (!trimmed) {
+      showToast("Enter a local repository path or GitHub URL to analyze.", true);
+      return false;
     }
 
     if (els.headerProgress) els.headerProgress.hidden = false;
     if (els.analyzeBtn) els.analyzeBtn.disabled = true;
 
     try {
+      if (isPullRequestInput(trimmed)) {
+        const res = await fetch("/api/pr-impact", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({ url: trimmed }),
+        });
+        const payload = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          showToast(payload.detail || `PR analysis failed (${res.status})`, true);
+          return false;
+        }
+
+        clearSelection(false);
+        state.savedPositions.clear();
+        state.expandedFolders.clear();
+        replaceBrowserPath(swapPathFromMeta(payload.repo_meta, payload.pr_meta), preserveQuery);
+        await Promise.all([loadStatus(), loadGraph(), loadHealth()]);
+        renderPrImpact(payload);
+        applyGraphHighlights();
+        if (!preserveQuery) {
+          setRightDrawerOpen(true);
+          activateDrawerTab("inspector", false);
+        }
+        const cacheTag = payload.cached ? " (cached)" : "";
+        showToast(
+          `PR #${payload.pr_meta?.number}: ${payload.blast_radius?.length || 0} impacted symbols${cacheTag}.`
+        );
+        return true;
+      }
+
+      const body = isGitHubInput(trimmed) ? { url: trimmed } : { path: trimmed };
       const res = await fetch("/api/index", {
         method: "POST",
         headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ path: rawPath }),
+        body: JSON.stringify(body),
       });
       const payload = await res.json().catch(() => ({}));
       if (!res.ok) {
         showToast(payload.detail || `Indexing failed (${res.status})`, true);
-        return;
+        return false;
       }
 
+      clearPrImpact(false);
       clearSelection(false);
       state.savedPositions.clear();
       state.expandedFolders.clear();
+      replaceBrowserPath(swapPathFromMeta(payload.repo_meta, null), preserveQuery);
       await Promise.all([loadStatus(), loadGraph(), loadHealth()]);
-      showToast(`Indexed ${payload.repo_meta?.repo_name || "repository"} (${payload.node_count} nodes).`);
+      const cacheTag = payload.cached ? " (cached)" : "";
+      showToast(
+        `Indexed ${payload.repo_meta?.repo_name || "repository"} (${payload.node_count} nodes)${cacheTag}.`
+      );
+      return true;
     } catch (err) {
       showToast(err.message || "Failed to index repository.", true);
+      return false;
     } finally {
       if (els.headerProgress) els.headerProgress.hidden = true;
       if (els.analyzeBtn) els.analyzeBtn.disabled = false;
+    }
+  }
+
+  async function handleIndexSubmit(event) {
+    event.preventDefault();
+    const rawPath = (els.repoInput?.value || "").trim();
+    await runIndexOrPr(rawPath, { preserveQuery: false });
+  }
+
+  async function handlePurgeCache() {
+    const ownerRepo = parseOwnerRepoFromMeta();
+    if (!ownerRepo) {
+      showToast("No cached GitHub repository is currently loaded.", true);
+      return;
+    }
+    if (els.purgeCacheBtn) els.purgeCacheBtn.disabled = true;
+    try {
+      const res = await fetch(
+        `/api/cache/${encodeURIComponent(ownerRepo.owner)}/${encodeURIComponent(ownerRepo.repo)}`,
+        { method: "DELETE", headers: { Accept: "application/json" } }
+      );
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        showToast(payload.detail || `Failed to purge cache (${res.status})`, true);
+        return;
+      }
+      const removed = payload.entries_removed ?? 0;
+      showToast(
+        removed > 0
+          ? `Purged ${removed} cached snapshot(s) for ${ownerRepo.owner}/${ownerRepo.repo}.`
+          : `No cached snapshots found for ${ownerRepo.owner}/${ownerRepo.repo}.`
+      );
+    } catch (err) {
+      showToast(err.message || "Failed to purge cache.", true);
+    } finally {
+      if (els.purgeCacheBtn) els.purgeCacheBtn.disabled = !parseOwnerRepoFromMeta();
     }
   }
 
@@ -1197,7 +1501,13 @@
     const hasSelection = Boolean(state.selectedNodeId);
     const q = state.searchQuery.trim().toLowerCase();
     const hasSearch = q.length > 0 && !hasPath && !hasCycle && !hasSelection;
-    const hasActiveFocus = hasPath || hasCycle || hasSelection || hasSearch;
+    const hasPrFocus =
+      !hasPath &&
+      !hasCycle &&
+      !hasSelection &&
+      !hasSearch &&
+      (state.prChangedNodeIds.size > 0 || state.prBlastNodeIds.size > 0);
+    const hasActiveFocus = hasPath || hasCycle || hasSelection || hasSearch || hasPrFocus;
 
     const directNeighborIds = new Set();
     if (hasSelection) {
@@ -1213,8 +1523,10 @@
     state.viewportGroup.selectAll(".graph-node").each(function (d) {
       const el = d3.select(this);
       const isSelected = !d.isCluster && d.id === state.selectedNodeId;
+      const isPrChanged = hasPrFocus && !d.isCluster && state.prChangedNodeIds.has(d.id);
       const isBlast =
         (!d.isCluster && state.impactNodeIds.has(d.id)) ||
+        (hasPrFocus && !d.isCluster && state.prBlastNodeIds.has(d.id)) ||
         (hasCycle && !d.isCluster && state.cycleFileSet.has(d.file_path));
       const isDirectNeighbor = !d.isCluster && hasSelection && directNeighborIds.has(d.id);
       const isPath = !d.isCluster && state.pathNodeIds.has(d.id);
@@ -1224,9 +1536,11 @@
           String(d.file_path || "").toLowerCase().includes(q) ||
           String(d.id || "").toLowerCase().includes(q));
 
-      const highlighted = isSelected || isBlast || isDirectNeighbor || isPath || isSearchMatch;
+      const highlighted =
+        isSelected || isPrChanged || isBlast || isDirectNeighbor || isPath || isSearchMatch;
       el.classed("is-selected", isSelected)
-        .classed("is-blast", isBlast && !isSelected)
+        .classed("is-pr-changed", isPrChanged)
+        .classed("is-blast", isBlast && !isSelected && !isPrChanged)
         .classed("is-path", isPath)
         .classed("is-dimmed", hasActiveFocus && !highlighted);
     });
@@ -1250,9 +1564,12 @@
 
       const isBlastEdge =
         !d.isClusterEdge &&
-        hasSelection &&
-        ((srcId === state.selectedNodeId || state.impactNodeIds.has(srcId)) &&
-          (tgtId === state.selectedNodeId || state.impactNodeIds.has(tgtId)));
+        ((hasSelection &&
+          ((srcId === state.selectedNodeId || state.impactNodeIds.has(srcId)) &&
+            (tgtId === state.selectedNodeId || state.impactNodeIds.has(tgtId)))) ||
+          (hasPrFocus &&
+            ((state.prChangedNodeIds.has(srcId) || state.prBlastNodeIds.has(srcId)) &&
+              (state.prChangedNodeIds.has(tgtId) || state.prBlastNodeIds.has(tgtId)))));
 
       const isDirectEdge =
         !d.isClusterEdge &&
@@ -2192,6 +2509,10 @@
     if (els.exportSvgBtn) els.exportSvgBtn.addEventListener("click", exportSvg);
     if (els.exportMmdBtn) els.exportMmdBtn.addEventListener("click", exportMermaid);
     if (els.copyShareBtn) els.copyShareBtn.addEventListener("click", copyShareLink);
+    if (els.purgeCacheBtn) els.purgeCacheBtn.addEventListener("click", handlePurgeCache);
+    if (els.clearPrImpactBtn) {
+      els.clearPrImpactBtn.addEventListener("click", () => clearPrImpact(true));
+    }
 
     if (els.ragInput && els.ragForm) {
       els.ragInput.addEventListener("keydown", (event) => {
@@ -2286,7 +2607,14 @@
     activateDrawerTab(initial.tab, false);
 
     try {
-      await Promise.all([loadStatus(), loadGraph(), loadHealth()]);
+      const swap = parseUrlSwapLocation();
+      if (swap) {
+        if (els.repoInput) els.repoInput.value = swap.url;
+        await loadStatus();
+        await runIndexOrPr(swap.url, { preserveQuery: true });
+      } else {
+        await Promise.all([loadStatus(), loadGraph(), loadHealth()]);
+      }
 
       if (initial.node && state.nodesById.has(initial.node)) {
         await selectNode(initial.node, {

@@ -1,12 +1,15 @@
-"""FastAPI backend factory and Phase 3 REST endpoints for RepoGraph."""
+"""FastAPI backend factory and REST + URL-swap endpoints for RepoGraph."""
 
 from __future__ import annotations
 
+import concurrent.futures
+import threading
 from collections import defaultdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,9 +29,21 @@ from repograph.core.models import (
 )
 from repograph.core.python_parser import PythonAstParser
 from repograph.core.store import GraphStore
+from repograph.github.cache import SnapshotCache
+from repograph.github.fetcher import GitHubFetcher, GitHubFetchError, PullRequestInfo
+from repograph.github.pr_impact import PrImpactResult, analyze_pr_impact
+from repograph.github.url_parser import (
+    GitHubTarget,
+    GitHubUrlError,
+    is_explicit_local_path,
+    parse_github_target,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
+RESERVED_URL_PREFIXES = frozenset(
+    {"api", "static", "docs", "redoc", "openapi.json", "favicon.ico"}
+)
 
 
 class StatusResponse(BaseModel):
@@ -81,7 +96,7 @@ class EdgeProofResponse(BaseModel):
 
 
 class IndexRequest(BaseModel):
-    """Payload to index a local repository directory (or URL in Phase 4)."""
+    """Payload to index a local repository directory or public GitHub URL."""
 
     path: str | None = None
     url: str | None = None
@@ -96,6 +111,23 @@ class IndexResponse(BaseModel):
     node_count: int
     edge_count: int
     cached: bool = False
+
+
+class PrImpactRequest(BaseModel):
+    """Payload to analyze blast radius of a GitHub Pull Request."""
+
+    url: str | None = None
+    owner: str | None = None
+    repo: str | None = None
+    pr_number: int | None = None
+    max_depth: int = Field(default=5, ge=1, le=20)
+
+
+class PurgeCacheResponse(BaseModel):
+    """Result of purging cached GitHub snapshots for a repository."""
+
+    deleted: bool
+    entries_removed: int
 
 
 def _open_store(request: Request) -> GraphStore:
@@ -173,9 +205,137 @@ def _read_context_lines(
     return []
 
 
+def _parse_directory_with_timeout(
+    scan_root: Path,
+    *,
+    max_files: int,
+    timeout_seconds: int,
+):
+    parser = PythonAstParser()
+    if timeout_seconds <= 0:
+        return parser.parse_directory(scan_root, max_files=max_files)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(parser.parse_directory, scan_root, max_files)
+        try:
+            return future.result(timeout=timeout_seconds)
+        except concurrent.futures.TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Repository parsing timed out after {timeout_seconds}s.",
+            ) from exc
+
+
+def _resolve_index_target(raw_target: str, public_mode: bool) -> GitHubTarget | None:
+    """Determine whether `raw_target` is a GitHub target or local path.
+
+    In `public_mode=True`, local paths are blocked with 403 without touching the host
+    filesystem. In `public_mode=False`, existing local directories take precedence over
+    `owner/repo` shorthand.
+    """
+    lowered = raw_target.lower()
+    has_url_prefix = (
+        lowered.startswith(("http://", "https://", "github.com/", "www.github.com/"))
+        or "://" in raw_target
+    )
+
+    if public_mode:
+        if is_explicit_local_path(raw_target):
+            raise HTTPException(
+                status_code=403,
+                detail="Local filesystem indexing is disabled in public mode.",
+            )
+        if not has_url_prefix:
+            try:
+                return parse_github_target(raw_target)
+            except GitHubUrlError as exc:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Local filesystem indexing is disabled in public mode.",
+                ) from exc
+        try:
+            return parse_github_target(raw_target)
+        except GitHubUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if has_url_prefix:
+        try:
+            return parse_github_target(raw_target)
+        except GitHubUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if is_explicit_local_path(raw_target):
+        return None
+
+    candidate_dir = Path(raw_target).expanduser()
+    if candidate_dir.is_dir():
+        return None
+
+    try:
+        return parse_github_target(raw_target)
+    except GitHubUrlError:
+        return None
+
+
+def _index_github_target(
+    request: Request,
+    target: GitHubTarget,
+    *,
+    resolved_ref: str | None = None,
+    commit_sha: str | None = None,
+    pr_info: PullRequestInfo | None = None,
+) -> tuple[RepoMeta, int, int, bool]:
+    app_settings: Settings = request.app.state.settings
+    cache: SnapshotCache = request.app.state.snapshot_cache
+    db_lock: threading.Lock = request.app.state.db_lock
+    fetcher = GitHubFetcher(app_settings, client=request.app.state.github_client)
+
+    try:
+        if commit_sha is None or resolved_ref is None:
+            resolved_ref, commit_sha, pr_info = fetcher.resolve_snapshot_metadata(target)
+
+        with db_lock:
+            hit = cache.hydrate_if_cached(
+                owner=target.owner,
+                repo=target.repo,
+                commit_sha=commit_sha,
+                subdir=target.subdir,
+                dest_db_path=request.app.state.db_path,
+            )
+        if hit is not None:
+            meta, node_count, edge_count = hit
+            return meta, node_count, edge_count, True
+
+        with fetcher.checkout_archive(
+            target,
+            resolved_ref=resolved_ref,
+            commit_sha=commit_sha,
+            pr_info=pr_info,
+        ) as checkout:
+            result = _parse_directory_with_timeout(
+                checkout.scan_root,
+                max_files=app_settings.max_py_files,
+                timeout_seconds=app_settings.parse_timeout_seconds,
+            )
+            with db_lock:
+                with _open_store(request) as store:
+                    store.save_graph(checkout.meta, result)
+                    node_count, edge_count = store.counts()
+                cache.store_snapshot(
+                    owner=target.owner,
+                    repo=target.repo,
+                    commit_sha=commit_sha,
+                    subdir=target.subdir,
+                    source_db_path=request.app.state.db_path,
+                )
+            return checkout.meta, node_count, edge_count, False
+    except GitHubFetchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+
 def create_app(
     db_path: Path | str | None = None,
     settings: Settings | None = None,
+    github_client: httpx.Client | None = None,
 ) -> FastAPI:
     """Create and configure the RepoGraph FastAPI application."""
     resolved_settings = settings or get_settings()
@@ -188,6 +348,13 @@ def create_app(
     )
     application.state.settings = resolved_settings
     application.state.db_path = resolved_db
+    application.state.db_lock = threading.Lock()
+    application.state.github_client = github_client
+    application.state.snapshot_cache = SnapshotCache(
+        resolved_settings.cache_dir,
+        ttl_seconds=resolved_settings.cache_ttl_seconds,
+        max_bytes=resolved_settings.cache_max_bytes,
+    )
 
     application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -321,20 +488,18 @@ def create_app(
         if not raw_target:
             raise HTTPException(
                 status_code=400,
-                detail="Provide a local repository path to index.",
+                detail="Provide a local repository path or public GitHub URL to index.",
             )
 
-        lowered = raw_target.lower()
-        if lowered.startswith(("http://", "https://", "github.com/")):
-            raise HTTPException(
-                status_code=501,
-                detail="Public GitHub URL indexing will be enabled in Phase 4.",
-            )
-
-        if app_settings.public_mode:
-            raise HTTPException(
-                status_code=403,
-                detail="Local filesystem indexing is disabled in public mode.",
+        gh_target = _resolve_index_target(raw_target, app_settings.public_mode)
+        if gh_target is not None:
+            meta, node_count, edge_count, cached = _index_github_target(request, gh_target)
+            return IndexResponse(
+                status="ok",
+                repo_meta=meta,
+                node_count=node_count,
+                edge_count=edge_count,
+                cached=cached,
             )
 
         target_dir = Path(raw_target).expanduser().resolve()
@@ -344,9 +509,10 @@ def create_app(
                 detail=f"Directory not found: {raw_target}",
             )
 
-        result = PythonAstParser().parse_directory(
+        result = _parse_directory_with_timeout(
             target_dir,
             max_files=app_settings.max_py_files,
+            timeout_seconds=app_settings.parse_timeout_seconds,
         )
         meta = RepoMeta(
             repo_name=target_dir.name,
@@ -356,7 +522,7 @@ def create_app(
             subdir="",
             indexed_at=datetime.now(UTC).isoformat(),
         )
-        with _open_store(request) as store:
+        with request.app.state.db_lock, _open_store(request) as store:
             store.save_graph(meta, result)
             node_count, edge_count = store.counts()
         return IndexResponse(
@@ -366,6 +532,105 @@ def create_app(
             edge_count=edge_count,
             cached=False,
         )
+
+    @application.post("/api/pr-impact", response_model=PrImpactResult)
+    def api_pr_impact(payload: PrImpactRequest, request: Request) -> PrImpactResult:
+        raw_url = (payload.url or "").strip()
+        try:
+            if raw_url:
+                target = parse_github_target(raw_url)
+            elif payload.owner and payload.repo and payload.pr_number is not None:
+                target = parse_github_target(
+                    f"{payload.owner.strip()}/{payload.repo.strip()}/pull/{payload.pr_number}"
+                )
+            else:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Provide a GitHub pull request URL or owner/repo/pr_number.",
+                )
+        except GitHubUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if target.kind != "pull" or target.pr_number is None:
+            raise HTTPException(
+                status_code=400,
+                detail="PR impact requires a GitHub pull request URL (/pull/<id>).",
+            )
+
+        app_settings: Settings = request.app.state.settings
+        fetcher = GitHubFetcher(app_settings, client=request.app.state.github_client)
+        try:
+            pr_info, pr_files = fetcher.fetch_pr_files(
+                target.owner,
+                target.repo,
+                target.pr_number,
+            )
+        except GitHubFetchError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        _, _, _, cached = _index_github_target(
+            request,
+            target,
+            resolved_ref=pr_info.head_ref,
+            commit_sha=pr_info.head_sha,
+            pr_info=pr_info,
+        )
+        with _open_store(request) as store:
+            return analyze_pr_impact(
+                store,
+                owner=target.owner,
+                repo=target.repo,
+                pr_info=pr_info,
+                pr_files=pr_files,
+                cached=cached,
+                max_depth=payload.max_depth,
+            )
+
+    @application.delete("/api/cache/{owner}/{repo}", response_model=PurgeCacheResponse)
+    def api_purge_cache(owner: str, repo: str, request: Request) -> PurgeCacheResponse:
+        try:
+            target = parse_github_target(f"{owner}/{repo}")
+        except GitHubUrlError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        cache: SnapshotCache = request.app.state.snapshot_cache
+        removed = cache.purge(target.owner, target.repo)
+        return PurgeCacheResponse(deleted=removed > 0, entries_removed=removed)
+
+    def _serve_url_swap_shell(owner: str, repo: str) -> FileResponse:
+        if owner.lower() in RESERVED_URL_PREFIXES:
+            raise HTTPException(status_code=404, detail="Not found")
+        try:
+            parse_github_target(f"{owner}/{repo}")
+        except GitHubUrlError as exc:
+            raise HTTPException(status_code=404, detail="Not found") from exc
+        return FileResponse(
+            INDEX_HTML,
+            media_type="text/html",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @application.get("/{owner}/{repo}/pull/{pr_number:int}", include_in_schema=False)
+    def serve_url_swap_pr(owner: str, repo: str, pr_number: int) -> FileResponse:
+        if pr_number < 1:
+            raise HTTPException(status_code=404, detail="Not found")
+        return _serve_url_swap_shell(owner, repo)
+
+    @application.get("/{owner}/{repo}/tree/{ref}/{subdir:path}", include_in_schema=False)
+    def serve_url_swap_tree_subdir(owner: str, repo: str, ref: str, subdir: str) -> FileResponse:
+        if not ref.strip():
+            raise HTTPException(status_code=404, detail="Not found")
+        return _serve_url_swap_shell(owner, repo)
+
+    @application.get("/{owner}/{repo}/tree/{ref}", include_in_schema=False)
+    def serve_url_swap_tree(owner: str, repo: str, ref: str) -> FileResponse:
+        if not ref.strip():
+            raise HTTPException(status_code=404, detail="Not found")
+        return _serve_url_swap_shell(owner, repo)
+
+    @application.get("/{owner}/{repo}", include_in_schema=False)
+    def serve_url_swap_repo(owner: str, repo: str) -> FileResponse:
+        return _serve_url_swap_shell(owner, repo)
 
     return application
 

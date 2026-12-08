@@ -114,6 +114,10 @@ class GraphStore:
             ("indexed_at", meta.indexed_at),
         ]
 
+        deduped_nodes: dict[str, SymbolNode] = {}
+        for node in result.nodes:
+            deduped_nodes[node.id] = node
+
         node_rows = [
             (
                 node.id,
@@ -127,7 +131,7 @@ class GraphStore:
                 int(node.is_entrypoint),
                 node.docstring,
             )
-            for node in result.nodes
+            for node in deduped_nodes.values()
         ]
 
         edge_rows = [
@@ -151,7 +155,7 @@ class GraphStore:
             )
             self.conn.executemany(
                 """
-                INSERT INTO nodes(
+                INSERT OR REPLACE INTO nodes(
                     id, kind, name, file_path, start_line, end_line,
                     complexity, is_test, is_entrypoint, docstring
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);

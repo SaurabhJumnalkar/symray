@@ -1845,3 +1845,75 @@ select {
   color: var(--text-muted);
   word-break: break-word;
 }
+
+/* PR Blast Radius Card & Highlights */
+.pr-impact-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-color: var(--border-hover);
+}
+
+.pr-impact-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pr-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pr-title {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.pr-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.pr-stat-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background-color: var(--chrome-bg);
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.pr-stat-chip.is-blast {
+  border-color: transparent;
+  background-color: var(--tint-blast);
+  color: var(--color-blast);
+}
+
+.pr-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.pr-group-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.graph-node.is-pr-changed circle {
+  stroke: var(--node-function);
+  stroke-width: 2.75px;
+}

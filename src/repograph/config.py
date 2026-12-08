@@ -34,8 +34,10 @@ class Settings:
     cache_ttl_seconds: int = 24 * 60 * 60
     cache_max_bytes: int = 500 * 1024 * 1024
     max_download_bytes: int = 25 * 1024 * 1024
+    max_decompressed_bytes: int = 100 * 1024 * 1024
     max_py_files: int = 1500
     parse_timeout_seconds: int = 20
+    github_token: str = ""
     llm_base_url: str = "https://api.openai.com/v1"
     llm_model: str = "gpt-4o-mini"
 
@@ -49,8 +51,12 @@ class Settings:
             cache_ttl_seconds=_env_int("REPOGRAPH_CACHE_TTL_SECONDS", 24 * 60 * 60),
             cache_max_bytes=_env_int("REPOGRAPH_CACHE_MAX_BYTES", 500 * 1024 * 1024),
             max_download_bytes=_env_int("REPOGRAPH_MAX_DOWNLOAD_BYTES", 25 * 1024 * 1024),
+            max_decompressed_bytes=_env_int(
+                "REPOGRAPH_MAX_DECOMPRESSED_BYTES", 100 * 1024 * 1024
+            ),
             max_py_files=_env_int("REPOGRAPH_MAX_PY_FILES", 1500),
             parse_timeout_seconds=_env_int("REPOGRAPH_PARSE_TIMEOUT_SECONDS", 20),
+            github_token=os.getenv("GITHUB_TOKEN", "").strip(),
             llm_base_url=os.getenv("REPOGRAPH_LLM_BASE_URL", "https://api.openai.com/v1"),
             llm_model=os.getenv("REPOGRAPH_LLM_MODEL", "gpt-4o-mini"),
         )

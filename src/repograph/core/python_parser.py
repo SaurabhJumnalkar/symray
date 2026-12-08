@@ -104,6 +104,16 @@ def _compute_cyclomatic_complexity(node: ast.AST) -> int:
     return complexity
 
 
+def _is_overload_decorator(dec: ast.expr) -> bool:
+    """Return True if `dec` is `@overload` or `@typing.overload` / `@t.overload`."""
+    target = dec.func if isinstance(dec, ast.Call) else dec
+    if isinstance(target, ast.Name):
+        return target.id == "overload"
+    if isinstance(target, ast.Attribute):
+        return target.attr == "overload"
+    return False
+
+
 def _decorator_matches_entrypoint(dec: ast.expr) -> bool:
     """Detect FastAPI/Flask/Typer/Click route or CLI decorators."""
     target = dec.func if isinstance(dec, ast.Call) else dec
@@ -282,14 +292,13 @@ class PythonAstParser(BaseParser):
         return index
 
     def _parse_ast(self, rel_path: str, source: str) -> _ParsedFile:
-        """Extract file, class, and function nodes plus containment edges."""
+        """Extract deduplicated file, class, and function nodes plus containment edges."""
         tree = ast.parse(source, filename=rel_path)
         lines = source.splitlines()
         total_lines = max(1, len(lines))
         is_test_file = _is_test_path(rel_path)
 
-        nodes: list[SymbolNode] = []
-        edges: list[DependencyEdge] = []
+        node_entries: dict[str, tuple[SymbolNode, bool, str]] = {}
         symbol_map: dict[str, str] = {}
         main_called_names: set[str] = set()
         has_main_guard = False
@@ -314,72 +323,115 @@ class PythonAstParser(BaseParser):
             is_entrypoint=has_main_guard,
             docstring=file_doc,
         )
-        nodes.append(file_node)
+        node_entries[rel_path] = (file_node, False, "")
 
-        for stmt in tree.body:
-            if isinstance(stmt, ast.ClassDef):
-                cls_id = f"{rel_path}::{stmt.name}"
-                cls_is_test = is_test_file or stmt.name.startswith("Test")
-                cls_node = SymbolNode(
-                    id=cls_id,
-                    kind=NodeKind.CLASS,
-                    name=stmt.name,
-                    file_path=rel_path,
-                    start_line=stmt.lineno,
-                    end_line=stmt.end_lineno or stmt.lineno,
-                    complexity=1,
-                    is_test=cls_is_test,
-                    is_entrypoint=False,
-                    docstring=ast.get_docstring(stmt) or "",
-                )
-                nodes.append(cls_node)
-                symbol_map[stmt.name] = cls_id
-                edges.append(
-                    DependencyEdge(
-                        source_id=rel_path,
-                        target_id=cls_id,
-                        kind=EdgeKind.CONTAINS,
-                        source_line=stmt.lineno,
-                        snippet=_trim_snippet(lines, stmt.lineno),
+        def _register_symbol(
+            node: SymbolNode,
+            *,
+            parent_id: str,
+            is_overload: bool,
+        ) -> None:
+            existing = node_entries.get(node.id)
+            if existing is None:
+                node_entries[node.id] = (node, is_overload, parent_id)
+                return
+
+            prev_node, prev_overload, prev_parent = existing
+            if prev_overload and not is_overload:
+                # Concrete definition always supersedes @overload stub
+                node_entries[node.id] = (node, False, parent_id)
+                return
+            if not prev_overload and is_overload:
+                return
+
+            # Merge non-overload duplicates (e.g. @property + @x.setter or if/else branches)
+            merged = prev_node.model_copy(
+                update={
+                    "complexity": max(prev_node.complexity, node.complexity),
+                    "is_test": prev_node.is_test or node.is_test,
+                    "is_entrypoint": prev_node.is_entrypoint or node.is_entrypoint,
+                    "docstring": prev_node.docstring or node.docstring,
+                }
+            )
+            node_entries[node.id] = (merged, prev_overload and is_overload, prev_parent)
+
+        def _iter_block_defs(
+            stmts: list[ast.stmt],
+        ) -> list[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef]:
+            found: list[ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef] = []
+            for stmt in stmts:
+                if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                    found.append(stmt)
+                elif isinstance(stmt, ast.If):
+                    found.extend(_iter_block_defs(stmt.body))
+                    found.extend(_iter_block_defs(stmt.orelse))
+                elif isinstance(stmt, ast.Try) or (
+                    hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar)
+                ):
+                    found.extend(_iter_block_defs(stmt.body))
+                    for handler in stmt.handlers:
+                        found.extend(_iter_block_defs(handler.body))
+                    found.extend(_iter_block_defs(stmt.orelse))
+                    found.extend(_iter_block_defs(stmt.finalbody))
+                elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+                    found.extend(_iter_block_defs(stmt.body))
+                elif hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+                    for case in stmt.cases:
+                        found.extend(_iter_block_defs(case.body))
+            return found
+
+        def _collect_from_class(cls_stmt: ast.ClassDef) -> None:
+            cls_id = f"{rel_path}::{cls_stmt.name}"
+            cls_is_test = is_test_file or cls_stmt.name.startswith("Test")
+            cls_node = SymbolNode(
+                id=cls_id,
+                kind=NodeKind.CLASS,
+                name=cls_stmt.name,
+                file_path=rel_path,
+                start_line=cls_stmt.lineno,
+                end_line=cls_stmt.end_lineno or cls_stmt.lineno,
+                complexity=1,
+                is_test=cls_is_test,
+                is_entrypoint=False,
+                docstring=ast.get_docstring(cls_stmt) or "",
+            )
+            _register_symbol(cls_node, parent_id=rel_path, is_overload=False)
+            symbol_map[cls_stmt.name] = cls_id
+
+            for member in _iter_block_defs(cls_stmt.body):
+                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    qual_name = f"{cls_stmt.name}.{member.name}"
+                    fn_id = f"{rel_path}::{qual_name}"
+                    fn_is_overload = any(
+                        _is_overload_decorator(d) for d in member.decorator_list
                     )
-                )
+                    fn_is_test = cls_is_test or member.name.startswith("test_")
+                    fn_is_entry = any(
+                        _decorator_matches_entrypoint(d) for d in member.decorator_list
+                    )
+                    if fn_is_entry:
+                        file_node.is_entrypoint = True
+                    fn_node = SymbolNode(
+                        id=fn_id,
+                        kind=NodeKind.FUNCTION,
+                        name=qual_name,
+                        file_path=rel_path,
+                        start_line=member.lineno,
+                        end_line=member.end_lineno or member.lineno,
+                        complexity=_compute_cyclomatic_complexity(member),
+                        is_test=fn_is_test,
+                        is_entrypoint=fn_is_entry,
+                        docstring=ast.get_docstring(member) or "",
+                    )
+                    _register_symbol(fn_node, parent_id=cls_id, is_overload=fn_is_overload)
+                    symbol_map[qual_name] = fn_id
 
-                for member in stmt.body:
-                    if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                        qual_name = f"{stmt.name}.{member.name}"
-                        fn_id = f"{rel_path}::{qual_name}"
-                        fn_is_test = cls_is_test or member.name.startswith("test_")
-                        fn_is_entry = any(
-                            _decorator_matches_entrypoint(d) for d in member.decorator_list
-                        )
-                        if fn_is_entry:
-                            file_node.is_entrypoint = True
-                        fn_node = SymbolNode(
-                            id=fn_id,
-                            kind=NodeKind.FUNCTION,
-                            name=qual_name,
-                            file_path=rel_path,
-                            start_line=member.lineno,
-                            end_line=member.end_lineno or member.lineno,
-                            complexity=_compute_cyclomatic_complexity(member),
-                            is_test=fn_is_test,
-                            is_entrypoint=fn_is_entry,
-                            docstring=ast.get_docstring(member) or "",
-                        )
-                        nodes.append(fn_node)
-                        symbol_map[qual_name] = fn_id
-                        edges.append(
-                            DependencyEdge(
-                                source_id=cls_id,
-                                target_id=fn_id,
-                                kind=EdgeKind.CONTAINS,
-                                source_line=member.lineno,
-                                snippet=_trim_snippet(lines, member.lineno),
-                            )
-                        )
-
+        for stmt in _iter_block_defs(tree.body):
+            if isinstance(stmt, ast.ClassDef):
+                _collect_from_class(stmt)
             elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 fn_id = f"{rel_path}::{stmt.name}"
+                fn_is_overload = any(_is_overload_decorator(d) for d in stmt.decorator_list)
                 fn_is_test = is_test_file or stmt.name.startswith("test_")
                 fn_is_entry = any(
                     _decorator_matches_entrypoint(d) for d in stmt.decorator_list
@@ -398,17 +450,21 @@ class PythonAstParser(BaseParser):
                     is_entrypoint=fn_is_entry,
                     docstring=ast.get_docstring(stmt) or "",
                 )
-                nodes.append(fn_node)
+                _register_symbol(fn_node, parent_id=rel_path, is_overload=fn_is_overload)
                 symbol_map[stmt.name] = fn_id
-                edges.append(
-                    DependencyEdge(
-                        source_id=rel_path,
-                        target_id=fn_id,
-                        kind=EdgeKind.CONTAINS,
-                        source_line=stmt.lineno,
-                        snippet=_trim_snippet(lines, stmt.lineno),
-                    )
-                )
+
+        nodes = [entry[0] for entry in node_entries.values()]
+        edges = [
+            DependencyEdge(
+                source_id=parent_id,
+                target_id=node.id,
+                kind=EdgeKind.CONTAINS,
+                source_line=node.start_line,
+                snippet=_trim_snippet(lines, node.start_line),
+            )
+            for node, _is_ov, parent_id in node_entries.values()
+            if parent_id
+        ]
 
         return _ParsedFile(
             rel_path=rel_path,
@@ -520,9 +576,11 @@ class PythonAstParser(BaseParser):
         global_symbols: dict[str, dict[str, str]],
         local_var_types: dict[str, tuple[str, str]],
         add_edge,
+        *,
+        in_function: bool = False,
     ) -> None:
         for stmt in stmts:
-            if isinstance(stmt, ast.ClassDef):
+            if not in_function and isinstance(stmt, ast.ClassDef):
                 cls_id = f"{pf.rel_path}::{stmt.name}"
                 self._walk_calls_in_block(
                     pf=pf,
@@ -533,8 +591,11 @@ class PythonAstParser(BaseParser):
                     global_symbols=global_symbols,
                     local_var_types={},
                     add_edge=add_edge,
+                    in_function=False,
                 )
-            elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            elif not in_function and isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if any(_is_overload_decorator(d) for d in stmt.decorator_list):
+                    continue
                 qual = f"{current_class}.{stmt.name}" if current_class else stmt.name
                 fn_id = f"{pf.rel_path}::{qual}"
                 self._walk_calls_in_block(
@@ -546,7 +607,136 @@ class PythonAstParser(BaseParser):
                     global_symbols=global_symbols,
                     local_var_types={},
                     add_edge=add_edge,
+                    in_function=True,
                 )
+            elif not in_function and isinstance(stmt, ast.If):
+                self._extract_calls_from_expr_tree(
+                    pf=pf,
+                    node=stmt.test,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                )
+                self._walk_calls_in_block(
+                    pf=pf,
+                    stmts=stmt.body,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                    in_function=False,
+                )
+                self._walk_calls_in_block(
+                    pf=pf,
+                    stmts=stmt.orelse,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                    in_function=False,
+                )
+            elif not in_function and (
+                isinstance(stmt, ast.Try)
+                or (hasattr(ast, "TryStar") and isinstance(stmt, ast.TryStar))
+            ):
+                self._walk_calls_in_block(
+                    pf=pf,
+                    stmts=stmt.body,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                    in_function=False,
+                )
+                for handler in stmt.handlers:
+                    self._walk_calls_in_block(
+                        pf=pf,
+                        stmts=handler.body,
+                        scope_id=scope_id,
+                        current_class=current_class,
+                        imported_bindings=imported_bindings,
+                        global_symbols=global_symbols,
+                        local_var_types=local_var_types,
+                        add_edge=add_edge,
+                        in_function=False,
+                    )
+                self._walk_calls_in_block(
+                    pf=pf,
+                    stmts=stmt.orelse,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                    in_function=False,
+                )
+                self._walk_calls_in_block(
+                    pf=pf,
+                    stmts=stmt.finalbody,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                    in_function=False,
+                )
+            elif not in_function and isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    self._extract_calls_from_expr_tree(
+                        pf=pf,
+                        node=item,
+                        scope_id=scope_id,
+                        current_class=current_class,
+                        imported_bindings=imported_bindings,
+                        global_symbols=global_symbols,
+                        local_var_types=local_var_types,
+                        add_edge=add_edge,
+                    )
+                self._walk_calls_in_block(
+                    pf=pf,
+                    stmts=stmt.body,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                    in_function=False,
+                )
+            elif not in_function and hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+                self._extract_calls_from_expr_tree(
+                    pf=pf,
+                    node=stmt.subject,
+                    scope_id=scope_id,
+                    current_class=current_class,
+                    imported_bindings=imported_bindings,
+                    global_symbols=global_symbols,
+                    local_var_types=local_var_types,
+                    add_edge=add_edge,
+                )
+                for case in stmt.cases:
+                    self._walk_calls_in_block(
+                        pf=pf,
+                        stmts=case.body,
+                        scope_id=scope_id,
+                        current_class=current_class,
+                        imported_bindings=imported_bindings,
+                        global_symbols=global_symbols,
+                        local_var_types=local_var_types,
+                        add_edge=add_edge,
+                        in_function=False,
+                    )
             else:
                 self._extract_calls_from_expr_tree(
                     pf=pf,

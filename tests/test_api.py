@@ -29,7 +29,8 @@ SAMPLE_REPO = Path(__file__).parent / "fixtures" / "sample_repo"
 
 def _make_client(tmp_path: Path, public_mode: bool = False) -> tuple[TestClient, Path]:
     db_path = tmp_path / "api_test.db"
-    settings = Settings(public_mode=public_mode, db_path=db_path)
+    cache_dir = tmp_path / "cache"
+    settings = Settings(public_mode=public_mode, db_path=db_path, cache_dir=cache_dir)
     app = create_app(db_path=db_path, settings=settings)
     return TestClient(app), db_path
 
@@ -204,17 +205,19 @@ def test_index_error_and_public_mode_guards(tmp_path: Path) -> None:
     assert local_client.post("/api/index", json={}).status_code == 400
     missing_res = local_client.post("/api/index", json={"path": str(tmp_path / "missing")})
     assert missing_res.status_code == 400
-    assert (
-        local_client.post(
-            "/api/index",
-            json={"url": "https://github.com/octocat/Hello-World"},
-        ).status_code
-        == 501
+    bad_url_res = local_client.post(
+        "/api/index",
+        json={"url": "https://evil.example.com/octocat/Hello-World"},
     )
+    assert bad_url_res.status_code == 400
 
     public_client, _ = _make_client(tmp_path / "public", public_mode=True)
     assert public_client.get("/api/status").json()["public_mode"] is True
     assert public_client.post("/api/index", json={"path": str(SAMPLE_REPO)}).status_code == 403
+    assert (
+        public_client.post("/api/index", json={"path": "tests/fixtures/sample_repo"}).status_code
+        == 403
+    )
 
 
 def test_edge_proof_fallback_without_local_source(tmp_path: Path) -> None:

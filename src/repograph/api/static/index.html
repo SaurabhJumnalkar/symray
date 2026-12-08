@@ -24,7 +24,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=3b" />
+  <link rel="stylesheet" href="/static/styles.css?v=4" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -68,7 +68,7 @@
             name="repograph_repo_target"
             class="command-input mono"
             type="text"
-            placeholder="Local path or GitHub URL (owner/repo)"
+            placeholder="Local path, GitHub URL, or PR (owner/repo)"
             aria-label="Repository path or GitHub URL"
             autocomplete="off"
             spellcheck="false"
@@ -116,15 +116,17 @@
         <button type="button" class="info-badge" data-info-key="export" aria-label="About Export menu">i</button>
       </div>
 
-      <button
-        id="purge-cache-btn"
-        class="ghost-btn"
-        type="button"
-        hidden
-        title="Purge cached GitHub snapshot"
-      >
-        Purge cache
-      </button>
+      <div id="purge-cache-wrap" class="control-with-info" hidden>
+        <button
+          id="purge-cache-btn"
+          class="ghost-btn"
+          type="button"
+          title="Purge cached GitHub snapshots for the active repository"
+        >
+          Purge cache
+        </button>
+        <button type="button" class="info-badge" data-info-key="purge-cache" aria-label="About Purge cache">i</button>
+      </div>
 
       <button
         id="theme-toggle"
@@ -246,7 +248,7 @@
         <div class="canvas-empty-card">
           <p class="canvas-empty-title">Deterministic codebase graph</p>
           <p class="canvas-empty-copy">
-            Index a local Python repository or paste a path above to inspect calls, imports, blast radius, and exact line-level proofs.
+            Index a local Python repository or paste a GitHub repo/branch/PR URL above to inspect calls, imports, blast radius, and exact line-level proofs.
           </p>
         </div>
       </div>
@@ -373,8 +375,31 @@
       </div>
 
       <div class="drawer-body">
-        <!-- Tab 1: Inspector + Blast Radius + Path Tracer -->
+        <!-- Tab 1: Inspector + PR Blast Radius + Blast Radius + Path Tracer -->
         <section id="panel-inspector" class="drawer-panel is-active" role="tabpanel" aria-labelledby="tab-btn-inspector">
+          <div id="pr-impact-section" class="surface-card pr-impact-card" hidden>
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">PR Blast Radius</h2>
+                <button type="button" class="info-badge" data-info-key="pr-impact" aria-label="About PR Blast Radius">i</button>
+              </span>
+              <button id="clear-pr-impact-btn" class="ghost-btn btn-xs" type="button">Clear</button>
+            </div>
+            <div id="pr-impact-summary" class="pr-impact-summary"></div>
+            <div class="pr-subblock">
+              <div class="pr-group-label">Changed symbols</div>
+              <div id="pr-changed-list" class="dense-list"></div>
+            </div>
+            <div class="pr-subblock">
+              <div class="pr-group-label">Upstream blast radius</div>
+              <div id="pr-blast-list" class="dense-list"></div>
+            </div>
+            <div class="pr-subblock">
+              <div class="pr-group-label">Affected tests</div>
+              <div id="pr-tests-list" class="pill-wrap"></div>
+            </div>
+          </div>
+
           <div id="inspector-symbol-card" class="surface-card">
             <div class="empty-block compact">
               <p class="empty-title">No symbol selected</p>
@@ -609,6 +634,6 @@
   <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js?v=3b"></script>
+  <script src="/static/app.js?v=4"></script>
 </body>
 </html>

@@ -17,6 +17,7 @@ from repograph.core.models import (
     NodeKind,
     ParseResult,
     RepoMeta,
+    SymbolNode,
 )
 from repograph.core.python_parser import MAX_SNIPPET_LEN, PythonAstParser
 from repograph.core.store import GraphStore
@@ -285,3 +286,108 @@ def test_cli_index_command(tmp_path: Path) -> None:
         assert node_count > 10
         assert edge_count > 10
         assert store.get_meta().repo_name == "sample_repo"
+
+
+def test_duplicate_symbol_ids_overloads_properties_and_conditionals(tmp_path: Path) -> None:
+    source = '''import typing
+import typing as t
+
+def helper_a(x: int) -> int:
+    return x + 1
+
+def helper_b(x: int) -> int:
+    return x + 2
+
+@typing.overload
+def parse_item(val: int) -> int: ...
+
+@t.overload
+def parse_item(val: str) -> str: ...
+
+def parse_item(val):
+    """Concrete parser implementation."""
+    if isinstance(val, int):
+        return helper_a(val)
+    return val
+
+class ConfigBox:
+    def __init__(self, raw: int) -> None:
+        self._val = raw
+
+    @property
+    def value(self) -> int:
+        """Current configured value."""
+        return self._val
+
+    @value.setter
+    def value(self, new_val: int) -> None:
+        if new_val < 0:
+            self._val = helper_a(new_val)
+        else:
+            self._val = new_val
+
+    @value.deleter
+    def value(self) -> None:
+        self._val = 0
+
+if True:
+    def conditional_fn(x: int) -> int:
+        """First branch doc."""
+        return helper_a(x)
+else:
+    def conditional_fn(x: int) -> int:
+        if x > 0:
+            return helper_b(x)
+        return 0
+'''
+    parser = PythonAstParser()
+    result = parser.parse_file("pkg/overloaded.py", source)
+
+    # Zero duplicate node IDs emitted
+    node_ids = [n.id for n in result.nodes]
+    assert len(node_ids) == len(set(node_ids))
+
+    by_id = {n.id: n for n in result.nodes}
+
+    # Concrete parse_item supersedes @overload stubs
+    concrete = by_id["pkg/overloaded.py::parse_item"]
+    assert concrete.start_line == 16
+    assert concrete.docstring == "Concrete parser implementation."
+    assert concrete.complexity == 2
+
+    # @property + @value.setter + @value.deleter merged into one node and preserves setter call
+    prop_node = by_id["pkg/overloaded.py::ConfigBox.value"]
+    assert prop_node.docstring == "Current configured value."
+    assert prop_node.complexity == 2
+
+    # Conditional if/else function merged into one node with max complexity & doc
+    cond_node = by_id["pkg/overloaded.py::conditional_fn"]
+    assert cond_node.docstring == "First branch doc."
+    assert cond_node.complexity == 2
+
+    call_pairs = {(e.source_id, e.target_id) for e in result.edges if e.kind == EdgeKind.CALLS}
+    assert ("pkg/overloaded.py::parse_item", "pkg/overloaded.py::helper_a") in call_pairs
+    assert ("pkg/overloaded.py::ConfigBox.value", "pkg/overloaded.py::helper_a") in call_pairs
+    assert ("pkg/overloaded.py::conditional_fn", "pkg/overloaded.py::helper_a") in call_pairs
+    assert ("pkg/overloaded.py::conditional_fn", "pkg/overloaded.py::helper_b") in call_pairs
+
+    # Store-level safety net: duplicate SymbolNodes never raise sqlite3.IntegrityError
+    manual_dup = ParseResult(
+        nodes=[
+            *result.nodes,
+            SymbolNode(
+                id="pkg/overloaded.py::parse_item",
+                kind=NodeKind.FUNCTION,
+                name="parse_item",
+                file_path="pkg/overloaded.py",
+                start_line=16,
+                end_line=20,
+            ),
+        ],
+        edges=result.edges,
+    )
+    db_path = tmp_path / "overload_safe.db"
+    with GraphStore(db_path) as store:
+        store.save_graph(RepoMeta(repo_name="overload_test"), manual_dup)
+        node_count, _ = store.counts()
+        assert node_count == len(result.nodes)
