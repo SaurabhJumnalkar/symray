@@ -9,6 +9,7 @@ from typing import Annotated
 import typer
 
 from repograph.config import get_settings
+from repograph.core.analyzer import GraphAnalyzer
 from repograph.core.models import RepoMeta
 from repograph.core.python_parser import PythonAstParser
 from repograph.core.store import GraphStore
@@ -67,6 +68,70 @@ def index_repo(
     if result.errors:
         for err in result.errors:
             typer.secho(f"  Warning [{err.file_path}]: {err.error}", fg=typer.colors.YELLOW)
+
+
+@app.command("analyze")
+def analyze_repo(
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", "-d", help="SQLite database path to analyze."),
+    ] = None,
+    complexity_threshold: Annotated[
+        int,
+        typer.Option("--complexity-threshold", "-c", help="Minimum cyclomatic complexity to flag."),
+    ] = 10,
+) -> None:
+    """Run Codebase Health X-Ray analysis on an indexed RepoGraph database."""
+    settings = get_settings()
+    db_path = db if db is not None else settings.db_path
+    if not db_path.exists():
+        typer.secho(
+            f"Error: database not found: {db_path}. Run 'repograph index <path>' first.",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    with GraphStore(db_path) as store:
+        meta = store.get_meta()
+        report = GraphAnalyzer(store).analyze_health(
+            complexity_threshold=complexity_threshold
+        )
+
+    s = report.summary
+    typer.echo(
+        f"Health X-Ray for '{meta.repo_name or db_path}' "
+        f"({s.total_nodes} nodes, {s.total_edges} edges)"
+    )
+    typer.echo(
+        f"  Circular Imports: {s.circular_imports} | "
+        f"Hub Files: {s.hub_files} | "
+        f"High Complexity (>={complexity_threshold}): {s.high_complexity} | "
+        f"Dead Code: {s.dead_code}"
+    )
+
+    if report.cycles:
+        typer.echo("\nCircular Imports:")
+        for cycle in report.cycles:
+            chain = " -> ".join([*cycle.files, cycle.files[0]])
+            typer.echo(f"  - [{cycle.length}] {chain}")
+
+    if report.hub_files:
+        typer.echo("\nHub Files:")
+        for hub in report.hub_files:
+            typer.echo(
+                f"  - {hub.file_path} (fan-in={hub.fan_in}, symbols={hub.symbol_count})"
+            )
+
+    if report.high_complexity:
+        typer.echo(f"\nHigh Complexity (>={complexity_threshold}):")
+        for fn in report.high_complexity:
+            typer.echo(f"  - {fn.id} (complexity={fn.complexity}, L{fn.start_line}-{fn.end_line})")
+
+    if report.dead_code:
+        typer.echo("\nDead Code Candidates:")
+        for sym in report.dead_code:
+            typer.echo(f"  - {sym.id} ({sym.kind.value}, L{sym.start_line})")
 
 
 if __name__ == "__main__":

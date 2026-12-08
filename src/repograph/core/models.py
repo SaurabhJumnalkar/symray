@@ -73,3 +73,69 @@ class RepoMeta(BaseModel):
     commit_sha: str = ""
     subdir: str = ""
     indexed_at: str = ""
+
+
+class ImpactResult(BaseModel):
+    """Upstream blast-radius analysis result for a symbol."""
+
+    target: SymbolNode
+    affected_nodes: list[SymbolNode] = Field(default_factory=list)
+    affected_tests: list[SymbolNode] = Field(default_factory=list)
+    depth_map: dict[str, int] = Field(default_factory=dict)
+
+
+class PathTrace(BaseModel):
+    """Shortest directed path result between two symbols."""
+
+    found: bool
+    node_ids: list[str] = Field(default_factory=list)
+    edge_ids: list[int] = Field(default_factory=list)
+    hops: int = 0
+
+
+class CycleIssue(BaseModel):
+    """A canonicalized file-level circular import."""
+
+    files: list[str]
+    length: int
+
+
+class HubFile(BaseModel):
+    """A highly depended-upon file ranked by external fan-in."""
+
+    file_path: str
+    fan_in: int
+    incoming_files: list[str] = Field(default_factory=list)
+    symbol_count: int = 0
+
+
+class HealthSummary(BaseModel):
+    """Summary counts for the Codebase Health X-Ray."""
+
+    total_nodes: int
+    total_edges: int
+    circular_imports: int
+    hub_files: int
+    high_complexity: int
+    dead_code: int
+
+
+class HealthReport(BaseModel):
+    """Full Codebase Health X-Ray report."""
+
+    summary: HealthSummary
+    cycles: list[CycleIssue] = Field(default_factory=list)
+    hub_files: list[HubFile] = Field(default_factory=list)
+    high_complexity: list[SymbolNode] = Field(default_factory=list)
+    dead_code: list[SymbolNode] = Field(default_factory=list)
+
+
+class SubgraphResult(BaseModel):
+    """Bounded k-hop subgraph context around a focal symbol."""
+
+    center_id: str
+    hops: int
+    max_nodes: int
+    truncated: bool = False
+    nodes: list[SymbolNode] = Field(default_factory=list)
+    edges: list[DependencyEdge] = Field(default_factory=list)
