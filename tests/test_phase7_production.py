@@ -502,6 +502,14 @@ def test_config_env_aliases_and_pypi_cwd_cli_readiness(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    defaults = Settings()
+    assert [r.full_name for r in defaults.showcase_repos] == [
+        "karpathy/nanoGPT",
+        "expressjs/express",
+        "auth0/java-jwt",
+    ]
+    assert [r.language for r in defaults.showcase_repos] == ["Python", "JavaScript", "Java"]
+
     monkeypatch.setenv("REPOGRAPH_GITHUB_TOKEN", "ghp_repograph_pref")
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_fallback")
     monkeypatch.setenv("REPOGRAPH_MAX_FILES", "777")
@@ -558,3 +566,122 @@ def test_config_env_aliases_and_pypi_cwd_cli_readiness(
     assert Path(served_calls[0]["db"]).is_file()
     assert not (cwd_dir / ".repograph.db").exists()
     assert not (SAMPLE_REPO / ".repograph.db").exists()
+
+
+def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path) -> None:
+    settings = Settings(
+        public_mode=True,
+        db_path=tmp_path / "ui.db",
+        cache_dir=tmp_path / "ui_cache",
+    )
+    app = create_app(db_path=settings.db_path, settings=settings)
+    client = TestClient(app)
+
+    html = client.get("/").text
+    assert 'id="showcase-bar"' in html
+    assert 'id="showcase-chips"' in html
+    assert "/static/styles.css?v=12" in html
+    assert "/static/app.js?v=12" in html
+
+    css = client.get("/static/styles.css").text
+    assert ".showcase-bar" in css
+    assert ".showcase-chip" in css
+    assert ".node-label.is-label-hidden" in css
+    assert ".symbol-card-doc.is-clamped" in css
+    assert ".doc-toggle-btn" in css
+
+    js = client.get("/static/app.js").text
+    assert "snapshotId" in js
+    assert "appendSnapshotQuery" in js
+    assert "handleExpiredSnapshot" in js
+    assert "/api/showcase" in js
+    assert 'params.get("repo")' in js
+    assert "loadShowcaseRepo" in js
+    assert "applyLargeGraphAutoGuard" in js
+    assert "pinnedNodeIds" in js
+    assert "pinFocusSubgraph" in js
+    assert "isNodeVisibleByGlobalFilters" in js
+    assert "updateNodeLabelVisibility" in js
+    assert "velocityDecay(0.58).alphaDecay(0.04).alphaMin(0.0025)" in js
+    assert "easeCubicOut" in js
+    assert "formatDocstring" in js
+
+    repo_root = Path(__file__).resolve().parent.parent
+    dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
+    assert "python:3.12-slim" in dockerfile
+    assert "USER repograph" in dockerfile
+    assert "/api/healthz" in dockerfile
+    assert '"--workers", "1"' in dockerfile
+
+    dockerignore = (repo_root / ".dockerignore").read_text(encoding="utf-8")
+    for excluded in (".venv/", ".git/", "tests/", ".env"):
+        assert excluded in dockerignore
+
+    compose = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
+    assert 'REPOGRAPH_PUBLIC_MODE: "true"' in compose
+    assert 'REPOGRAPH_TRUST_PROXY: "true"' in compose
+    assert 'REPOGRAPH_MAX_FILES: "800"' in compose
+    assert "repograph_cache:/data/cache" in compose
+    assert "caddy:2-alpine" in compose
+    assert "80:80" in compose
+    assert "443:443" in compose
+
+    caddyfile = (repo_root / "Caddyfile").read_text(encoding="utf-8")
+    assert "reverse_proxy repograph:8000" in caddyfile
+    assert "header_up X-Real-IP {remote_host}" in caddyfile
+
+    assert (repo_root / ".env.example").is_file()
+    deploy_doc = (repo_root / "docs" / "DEPLOY_ORACLE.md").read_text(encoding="utf-8")
+    assert "repograph prewarm" in deploy_doc
+    assert "netfilter-persistent save" in deploy_doc
+
+
+def test_javadoc_and_jsdoc_normalization_preserves_generics() -> None:
+    from repograph.core.java_parser import JavaParser
+    from repograph.core.js_ts_parser import JavaScriptTypeScriptParser
+
+    java_source = """
+package com.example;
+
+/**
+ * <h2>Gson Usage</h2>
+ * <p>Converts Java objects via <i>TypeAdapter&lt;T&gt;</i> and {@code Map<String, T>}
+ * or {@link #fromJson(String, Class) fromJson helper} and {@linkplain TypeAdapter} or Foo<A>.</p>
+ * <pre>{@code
+ * Gson gson = new Gson();
+ * TypeAdapter<?> adapter = gson.getAdapter(String.class);
+ * }</pre>
+ */
+public class DemoGson<T> {
+    /**
+     * <p>Reads a <code>TypeAdapter&lt;T&gt;</code> entry.</p>
+     */
+    public void read() {}
+}
+"""
+    java_res = JavaParser().parse_file("src/DemoGson.java", java_source)
+    cls_node = next(n for n in java_res.nodes if n.name == "DemoGson")
+    doc = cls_node.docstring
+    for raw_tag in ("<h2>", "</h2>", "<p>", "</p>", "<pre>", "</pre>", "<i>", "</i>", "{@code"):
+        assert raw_tag not in doc
+    assert "Gson Usage" in doc
+    assert "TypeAdapter<T>" in doc
+    assert "Map<String, T>" in doc
+    assert "fromJson helper" in doc
+    assert "TypeAdapter<?>" in doc
+    assert "Foo<A>" in doc
+    assert "Gson gson = new Gson();" in doc
+
+    ts_source = """
+/**
+ * <p>Creates a <b>client</b> using {@code Record<string, T>} and {@link ClientOpts}.</p>
+ */
+export function createClient(): void {}
+"""
+    ts_res = JavaScriptTypeScriptParser().parse_file("src/client.ts", ts_source)
+    fn_node = next(n for n in ts_res.nodes if n.name == "createClient")
+    assert "<p>" not in fn_node.docstring
+    assert "<b>" not in fn_node.docstring
+    assert "{@code" not in fn_node.docstring
+    assert "Record<string, T>" in fn_node.docstring
+    assert "ClientOpts" in fn_node.docstring

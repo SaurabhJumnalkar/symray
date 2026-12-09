@@ -1,0 +1,36 @@
+services:
+  repograph:
+    build: .
+    restart: unless-stopped
+    environment:
+      REPOGRAPH_PUBLIC_MODE: "true"
+      REPOGRAPH_TRUST_PROXY: "true"
+      REPOGRAPH_CACHE_DIR: "/data/cache"
+      REPOGRAPH_DB_PATH: "/data/cache/default.db"
+      REPOGRAPH_MAX_FILES: "800"
+      REPOGRAPH_GITHUB_TOKEN: "${REPOGRAPH_GITHUB_TOKEN:-}"
+    volumes:
+      - repograph_cache:/data/cache
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      repograph:
+        condition: service_healthy
+    environment:
+      REPOGRAPH_DOMAIN: "${REPOGRAPH_DOMAIN:-localhost}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  repograph_cache:
+  caddy_data:
+  caddy_config:

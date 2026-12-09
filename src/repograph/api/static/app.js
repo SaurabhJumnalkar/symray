@@ -14,9 +14,21 @@
   const RIGHT_WIDTH_MIN = 280;
   const RIGHT_WIDTH_MAX = 640;
   const WARMUP_TICKS = 120;
+  const LARGE_WARMUP_TICKS = 35;
+  const LARGE_GRAPH_HIDE_TESTS_THRESHOLD = 250;
+  const LARGE_GRAPH_ARCH_VIEW_THRESHOLD = 350;
+  const LARGE_SIM_THRESHOLD = 180;
+  const LARGE_LABEL_THRESHOLD = 150;
+  const LABEL_ZOOM_THRESHOLD = 1.15;
+  const SELECTIVE_REVEAL_NEIGHBOR_CAP = 25;
+  const SELECTIVE_REVEAL_RAG_CAP = 30;
 
   const state = {
     publicMode: false,
+    snapshotId: "",
+    showcaseRepos: [],
+    showcaseBusy: false,
+    lastAutoGuardNotice: "",
     meta: { repo_name: "", source_url: "", ref: "", commit_sha: "", subdir: "", indexed_at: "" },
     rawNodes: [],
     rawEdges: [],
@@ -37,6 +49,7 @@
     activeTab: "inspector",
 
     selectedNodeId: null,
+    pinnedNodeIds: new Set(),
     impactNodeIds: new Set(),
     impactEdgeIds: new Set(),
     prResult: null,
@@ -65,6 +78,9 @@
     visibleNodes: [],
     visibleEdges: [],
     savedPositions: new Map(),
+    hoveredNodeId: null,
+    currentZoomK: 1,
+    zoomLabelsExpanded: true,
 
     impactAbort: null,
     proofAbort: null,
@@ -92,6 +108,8 @@
     analyzeBtn: document.getElementById("analyze-btn"),
     headerProgress: document.getElementById("header-progress"),
     repoBadge: document.getElementById("repo-badge"),
+    showcaseBar: document.getElementById("showcase-bar"),
+    showcaseChips: document.getElementById("showcase-chips"),
     nodeCount: document.getElementById("status-node-count"),
     edgeCount: document.getElementById("status-edge-count"),
 
@@ -323,7 +341,7 @@
     updateThemeColorsInSvg();
   }
 
-  function showToast(message, isError = false) {
+  function showToast(message, isError = false, durationMs = null) {
     if (!els.statusToast) return;
     els.statusToast.textContent = message;
     els.statusToast.classList.toggle("is-error", Boolean(isError));
@@ -331,9 +349,10 @@
     if (state.toastTimer) {
       clearTimeout(state.toastTimer);
     }
+    const timeout = durationMs != null ? durationMs : isError ? 4500 : 2400;
     state.toastTimer = window.setTimeout(() => {
       els.statusToast.hidden = true;
-    }, isError ? 4500 : 2400);
+    }, timeout);
   }
 
   function folderOf(filePath) {
@@ -460,8 +479,35 @@
     return `${safeName}-${refTag}`;
   }
 
+  function appendSnapshotQuery(path, extraParams = null) {
+    const params = extraParams instanceof URLSearchParams
+      ? new URLSearchParams(extraParams)
+      : new URLSearchParams(extraParams || {});
+    if (state.snapshotId) {
+      params.set("snapshot_id", state.snapshotId);
+    }
+    const qs = params.toString();
+    return qs ? `${path}?${qs}` : path;
+  }
+
+  function handleExpiredSnapshot(res, detailMessage = "") {
+    if (res && res.status === 404 && state.snapshotId && state.snapshotId.startsWith("gh_")) {
+      state.snapshotId = "";
+      showToast(
+        detailMessage || "Snapshot expired or was evicted. Click Analyze to re-index.",
+        true
+      );
+      return true;
+    }
+    return false;
+  }
+
   function updateUrlState() {
     const params = new URLSearchParams();
+    const ghOwnerRepo = parseOwnerRepoFromMeta();
+    if (window.location.pathname === "/" && ghOwnerRepo) {
+      params.set("repo", `${ghOwnerRepo.owner}/${ghOwnerRepo.repo}`);
+    }
     if (state.selectedNodeId) params.set("node", state.selectedNodeId);
     if (state.pathToId) params.set("target", state.pathToId);
     if (state.activeTab && state.activeTab !== "inspector") params.set("tab", state.activeTab);
@@ -476,6 +522,7 @@
   function readInitialUrlState() {
     const params = new URLSearchParams(window.location.search);
     return {
+      repo: (params.get("repo") || "").trim(),
       node: params.get("node") || "",
       target: params.get("target") || "",
       tab: params.get("tab") || "inspector",
@@ -838,11 +885,20 @@
      ------------------------------------------------------------------------ */
 
   async function loadStatus() {
-    const res = await fetch("/api/status", { headers: { Accept: "application/json" } });
-    if (!res.ok) return;
+    const res = await fetch(appendSnapshotQuery("/api/status"), {
+      headers: { Accept: "application/json" },
+    });
+    if (!res.ok) {
+      const errPayload = await res.json().catch(() => ({}));
+      handleExpiredSnapshot(res, errPayload.detail);
+      return;
+    }
     const data = await res.json();
 
     state.publicMode = Boolean(data.public_mode);
+    if (data.snapshot_id) {
+      state.snapshotId = data.snapshot_id;
+    }
     state.meta = data.repo_meta || state.meta;
 
     if (els.nodeCount) els.nodeCount.textContent = String(data.node_count ?? 0);
@@ -862,21 +918,326 @@
         ? `uvx repograph serve --github ${ghOwnerRepo.owner}/${ghOwnerRepo.repo}`
         : "uvx repograph serve";
     }
+    renderShowcaseBar();
   }
 
-  async function loadGraph() {
+  function renderShowcaseBar() {
+    if (!els.showcaseBar || !els.showcaseChips) return;
+    if (!state.publicMode || !Array.isArray(state.showcaseRepos) || state.showcaseRepos.length === 0) {
+      els.showcaseBar.hidden = true;
+      els.showcaseChips.innerHTML = "";
+      return;
+    }
+
+    els.showcaseBar.hidden = false;
+    els.showcaseChips.innerHTML = "";
+    const activeOwnerRepo = parseOwnerRepoFromMeta();
+    const activeSlug = activeOwnerRepo
+      ? `${activeOwnerRepo.owner}/${activeOwnerRepo.repo}`.toLowerCase()
+      : "";
+
+    state.showcaseRepos.forEach((item) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const isWarm = Boolean(item.warm && item.snapshot_id);
+      const isActive = activeSlug === String(item.full_name || "").toLowerCase();
+      btn.className = "showcase-chip";
+      if (isWarm) btn.classList.add("is-warm");
+      if (isActive) btn.classList.add("is-active");
+      btn.disabled = state.showcaseBusy;
+      btn.title = isWarm
+        ? `${item.full_name} · Warm snapshot (${item.node_count} nodes)`
+        : `Click to index ${item.full_name}`;
+
+      const dot = document.createElement("span");
+      dot.className = "showcase-warm-dot";
+      dot.setAttribute("aria-hidden", "true");
+
+      const labelSpan = document.createElement("span");
+      labelSpan.textContent = item.label || item.repo;
+
+      btn.appendChild(dot);
+      btn.appendChild(labelSpan);
+
+      if (item.language) {
+        const langPill = document.createElement("span");
+        langPill.className = "showcase-lang-pill mono";
+        langPill.textContent = formatLangBadge(item.language);
+        btn.appendChild(langPill);
+      }
+
+      btn.addEventListener("click", () => {
+        loadShowcaseRepo(item, { preserveQuery: false });
+      });
+      els.showcaseChips.appendChild(btn);
+    });
+  }
+
+  async function loadShowcaseList() {
+    if (!state.publicMode) {
+      state.showcaseRepos = [];
+      renderShowcaseBar();
+      return [];
+    }
+    try {
+      const res = await fetch("/api/showcase", { headers: { Accept: "application/json" } });
+      if (!res.ok) return [];
+      const payload = await res.json();
+      state.showcaseRepos = Array.isArray(payload.repos) ? payload.repos : [];
+      renderShowcaseBar();
+      return state.showcaseRepos;
+    } catch (_err) {
+      return [];
+    }
+  }
+
+  function syncFilterControlsUI() {
+    if (els.hideTestsToggle) {
+      els.hideTestsToggle.checked = Boolean(state.hideTests);
+    }
+    els.nodeFilterBtns.forEach((btn) => {
+      const kind = btn.dataset.filterNode;
+      if (!kind) return;
+      const active = state.nodeFilters.has(kind);
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  function applyLargeGraphAutoGuard(nodes, respectInitialHideTests = false) {
+    const totalNodes = Array.isArray(nodes) ? nodes.length : 0;
+    let notice = "";
+
+    if (totalNodes > LARGE_GRAPH_HIDE_TESTS_THRESHOLD) {
+      state.hideTests = true;
+      const visibleAfterHideTests = nodes.filter((n) => !n.is_test).length;
+      if (visibleAfterHideTests > LARGE_GRAPH_ARCH_VIEW_THRESHOLD) {
+        state.nodeFilters = new Set(["file", "class"]);
+        notice =
+          "Large graph mode: hid tests & functions for smooth performance — toggle them back in Filters anytime.";
+      } else {
+        state.nodeFilters = new Set(["file", "class", "function"]);
+        notice =
+          "Large graph mode: hid tests for smooth performance — toggle them back in Filters anytime.";
+      }
+    } else {
+      state.hideTests = Boolean(respectInitialHideTests);
+      state.nodeFilters = new Set(["file", "class", "function"]);
+    }
+
+    state.lastAutoGuardNotice = notice;
+    syncFilterControlsUI();
+    updateUrlState();
+    return notice;
+  }
+
+  function isNodeVisibleByGlobalFilters(node) {
+    if (!node) return false;
+    return (
+      !(state.hideTests && node.is_test) &&
+      state.nodeFilters.has(node.kind) &&
+      nodePassesLanguageFilter(node)
+    );
+  }
+
+  function setsEqual(a, b) {
+    if (a.size !== b.size) return false;
+    for (const item of a) {
+      if (!b.has(item)) return false;
+    }
+    return true;
+  }
+
+  function buildSelectiveFocusPins(targetId) {
+    const next = new Set([targetId]);
+    const targetNode = state.nodesById.get(targetId);
+
+    // Anchor to parent class and parent file via `contains` edges (and file_path fallback)
+    const directParents = [];
+    state.rawEdges.forEach((e) => {
+      if (e.kind === "contains" && e.target_id === targetId && state.nodesById.has(e.source_id)) {
+        next.add(e.source_id);
+        directParents.push(e.source_id);
+      }
+    });
+    if (directParents.length > 0) {
+      const parentSet = new Set(directParents);
+      state.rawEdges.forEach((e) => {
+        if (
+          e.kind === "contains" &&
+          parentSet.has(e.target_id) &&
+          state.nodesById.has(e.source_id)
+        ) {
+          next.add(e.source_id);
+        }
+      });
+    }
+    if (targetNode && targetNode.file_path && state.nodesById.has(targetNode.file_path)) {
+      next.add(targetNode.file_path);
+    }
+
+    // Add up to 25 direct 1-hop callers/callees/importers so high-fan-in hubs don't explode
+    let neighborCount = 0;
+    for (let i = 0; i < state.rawEdges.length; i += 1) {
+      if (neighborCount >= SELECTIVE_REVEAL_NEIGHBOR_CAP) break;
+      const e = state.rawEdges[i];
+      if (e.kind === "contains") continue;
+      let neighborId = null;
+      if (e.source_id === targetId) neighborId = e.target_id;
+      else if (e.target_id === targetId) neighborId = e.source_id;
+      if (!neighborId || neighborId === targetId || next.has(neighborId)) continue;
+      if (!state.nodesById.has(neighborId)) continue;
+      next.add(neighborId);
+      neighborCount += 1;
+    }
+
+    return next;
+  }
+
+  function pinFocusSubgraph(targetId) {
+    const node = state.nodesById.get(targetId);
+    if (!node) return false;
+
+    const isHidden = !isNodeVisibleByGlobalFilters(node);
+    let nextPins = new Set();
+    if (isHidden) {
+      nextPins = buildSelectiveFocusPins(targetId);
+    }
+
+    const pinsChanged = !setsEqual(state.pinnedNodeIds, nextPins);
+    state.pinnedNodeIds = nextPins;
+
+    let clusterExpanded = false;
+    if (state.clusterMode) {
+      const idsToExpand = isHidden ? Array.from(nextPins) : [targetId];
+      idsToExpand.forEach((id) => {
+        const member = state.nodesById.get(id);
+        if (member) {
+          const folder = folderOf(member.file_path);
+          if (!state.expandedFolders.has(folder)) {
+            state.expandedFolders.add(folder);
+            clusterExpanded = true;
+          }
+        }
+      });
+    }
+
+    if (pinsChanged || clusterExpanded) {
+      rebuildAndRenderGraph(false);
+    }
+
+    if (isHidden) {
+      if (!state.nodeFilters.has("function") && node.kind === "function") {
+        showToast("Showing selected function + direct links (global Functions filter still off)");
+      } else if (state.hideTests && node.is_test) {
+        showToast("Showing selected test + direct links (Hide tests still on)");
+      } else {
+        showToast("Showing selected symbol + direct links");
+      }
+      return true;
+    }
+    return false;
+  }
+
+  function pinHiddenNodes(nodeIds, cap = Infinity) {
+    const ids = Array.isArray(nodeIds) ? nodeIds : [nodeIds];
+    let addedHidden = false;
+    let clusterExpanded = false;
+    let addedCount = 0;
+
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i];
+      const node = state.nodesById.get(id);
+      if (!node) continue;
+      if (state.clusterMode) {
+        const folder = folderOf(node.file_path);
+        if (!state.expandedFolders.has(folder)) {
+          state.expandedFolders.add(folder);
+          clusterExpanded = true;
+        }
+      }
+      if (!isNodeVisibleByGlobalFilters(node) && !state.pinnedNodeIds.has(id)) {
+        if (addedCount >= cap) continue;
+        state.pinnedNodeIds.add(id);
+        addedHidden = true;
+        addedCount += 1;
+      }
+    }
+
+    if (addedHidden || clusterExpanded) {
+      rebuildAndRenderGraph(false);
+    }
+    return addedHidden;
+  }
+
+  async function loadShowcaseRepo(item, options = {}) {
+    if (!item || !item.full_name || state.showcaseBusy) return false;
+    const { preserveQuery = false } = options;
+    if (els.repoInput) els.repoInput.value = item.full_name;
+
+    if (item.warm && item.snapshot_id) {
+      state.showcaseBusy = true;
+      renderShowcaseBar();
+      if (els.headerProgress) els.headerProgress.hidden = false;
+      try {
+        const res = await fetch(
+          `/api/status?snapshot_id=${encodeURIComponent(item.snapshot_id)}`,
+          { headers: { Accept: "application/json" } }
+        );
+        if (res.ok) {
+          state.snapshotId = item.snapshot_id;
+          clearPrImpact(false);
+          clearSelection(false);
+          state.langFilters.clear();
+          state.savedPositions.clear();
+          state.expandedFolders.clear();
+          await Promise.all([
+            loadStatus(),
+            loadGraph({ applyAutoGuard: true }),
+            loadHealth(),
+          ]);
+          replaceBrowserPath(swapPathFromMeta(state.meta, null), preserveQuery);
+          if (state.lastAutoGuardNotice) {
+            showToast(state.lastAutoGuardNotice, false, 5200);
+          } else {
+            showToast(`Loaded ${item.full_name} (${state.rawNodes.length} nodes, warm cache).`);
+          }
+          return true;
+        }
+        // Snapshot expired between /api/showcase and click; clear warm flag and index once
+        item.warm = false;
+        item.snapshot_id = null;
+      } finally {
+        state.showcaseBusy = false;
+        if (els.headerProgress) els.headerProgress.hidden = true;
+        renderShowcaseBar();
+      }
+    }
+
+    return runIndexOrPr(item.full_name, { preserveQuery });
+  }
+
+  async function loadGraph(options = {}) {
+    const { applyAutoGuard = false, respectInitialHideTests = false } = options;
     const params = new URLSearchParams();
-    params.set("hide_tests", String(state.hideTests));
+    params.set("hide_tests", "false");
     params.set("cluster", String(state.clusterMode));
 
-    const res = await fetch(`/api/graph?${params.toString()}`, {
+    const res = await fetch(appendSnapshotQuery("/api/graph", params), {
       headers: { Accept: "application/json" },
     });
     if (!res.ok) {
-      throw new Error(`Failed to load graph (${res.status})`);
+      const errPayload = await res.json().catch(() => ({}));
+      if (handleExpiredSnapshot(res, errPayload.detail)) {
+        return;
+      }
+      throw new Error(errPayload.detail || `Failed to load graph (${res.status})`);
     }
     const data = await res.json();
 
+    if (data.snapshot_id) {
+      state.snapshotId = data.snapshot_id;
+    }
     state.meta = data.meta || state.meta;
     state.rawNodes = data.nodes || [];
     state.rawEdges = data.edges || [];
@@ -884,6 +1245,10 @@
     state.nodesById = new Map(state.rawNodes.map((n) => [n.id, n]));
     state.edgesById = new Map(state.rawEdges.map((e) => [e.id, e]));
 
+    if (applyAutoGuard) {
+      state.pinnedNodeIds.clear();
+      applyLargeGraphAutoGuard(state.rawNodes, respectInitialHideTests);
+    }
     syncAvailableLanguages(false);
     populatePathSelects();
     if (els.symbolSearch && els.symbolSearch.hasAttribute("readonly")) {
@@ -892,14 +1257,20 @@
     }
     renderSymbolTree();
     rebuildAndRenderGraph(true);
+    renderShowcaseBar();
   }
 
   async function loadHealth() {
     const threshold = Math.max(1, Number.parseInt(els.complexityThresholdInput?.value || "10", 10) || 10);
-    const res = await fetch(`/api/health?complexity_threshold=${threshold}`, {
+    const params = new URLSearchParams({ complexity_threshold: String(threshold) });
+    const res = await fetch(appendSnapshotQuery("/api/health", params), {
       headers: { Accept: "application/json" },
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      const errPayload = await res.json().catch(() => ({}));
+      handleExpiredSnapshot(res, errPayload.detail);
+      return;
+    }
     state.health = await res.json();
     renderHealthReport();
   }
@@ -1035,10 +1406,15 @@
         }
 
         clearSelection(false);
+        state.snapshotId = payload.snapshot_id || "local";
         state.savedPositions.clear();
         state.expandedFolders.clear();
         replaceBrowserPath(swapPathFromMeta(payload.repo_meta, payload.pr_meta), preserveQuery);
-        await Promise.all([loadStatus(), loadGraph(), loadHealth()]);
+        await Promise.all([
+          loadStatus(),
+          loadGraph({ applyAutoGuard: true }),
+          loadHealth(),
+        ]);
         renderPrImpact(payload);
         applyGraphHighlights();
         if (!preserveQuery) {
@@ -1046,9 +1422,13 @@
           activateDrawerTab("inspector", false);
         }
         const cacheTag = payload.cached ? " (cached)" : "";
-        showToast(
-          `PR #${payload.pr_meta?.number}: ${payload.blast_radius?.length || 0} impacted symbols${cacheTag}.`
-        );
+        if (state.lastAutoGuardNotice) {
+          showToast(state.lastAutoGuardNotice, false, 5200);
+        } else {
+          showToast(
+            `PR #${payload.pr_meta?.number}: ${payload.blast_radius?.length || 0} impacted symbols${cacheTag}.`
+          );
+        }
         return true;
       }
 
@@ -1066,15 +1446,25 @@
 
       clearPrImpact(false);
       clearSelection(false);
+      state.snapshotId = payload.snapshot_id || "local";
       state.langFilters.clear();
       state.savedPositions.clear();
       state.expandedFolders.clear();
       replaceBrowserPath(swapPathFromMeta(payload.repo_meta, null), preserveQuery);
-      await Promise.all([loadStatus(), loadGraph(), loadHealth()]);
+      await Promise.all([
+        loadStatus(),
+        loadGraph({ applyAutoGuard: true }),
+        loadHealth(),
+      ]);
+      await loadShowcaseList();
       const cacheTag = payload.cached ? " (cached)" : "";
-      showToast(
-        `Indexed ${payload.repo_meta?.repo_name || "repository"} (${payload.node_count} nodes)${cacheTag}.`
-      );
+      if (state.lastAutoGuardNotice) {
+        showToast(state.lastAutoGuardNotice, false, 5200);
+      } else {
+        showToast(
+          `Indexed ${payload.repo_meta?.repo_name || "repository"} (${payload.node_count} nodes)${cacheTag}.`
+        );
+      }
       return true;
     } catch (err) {
       showToast(err.message || "Failed to index repository.", true);
@@ -1109,6 +1499,9 @@
         return;
       }
       const removed = payload.entries_removed ?? 0;
+      if (removed > 0) {
+        await loadShowcaseList();
+      }
       showToast(
         removed > 0
           ? `Purged ${removed} cached snapshot(s) for ${ownerRepo.owner}/${ownerRepo.repo}.`
@@ -1128,9 +1521,12 @@
   function getFilteredRawNodes() {
     const q = state.searchQuery.trim().toLowerCase();
     return state.rawNodes.filter((n) => {
-      if (!state.nodeFilters.has(n.kind)) return false;
       if (!nodePassesLanguageFilter(n)) return false;
-      if (!q) return true;
+      if (!q) {
+        if (state.hideTests && n.is_test) return false;
+        if (!state.nodeFilters.has(n.kind)) return false;
+        return true;
+      }
       return (
         n.name.toLowerCase().includes(q) ||
         n.file_path.toLowerCase().includes(q) ||
@@ -1311,6 +1707,13 @@
       .scaleExtent([0.15, 3.5])
       .on("zoom", (event) => {
         viewport.attr("transform", event.transform);
+        const nextK = event.transform.k || 1;
+        state.currentZoomK = nextK;
+        const nextExpanded = nextK >= LABEL_ZOOM_THRESHOLD;
+        if (nextExpanded !== state.zoomLabelsExpanded) {
+          state.zoomLabelsExpanded = nextExpanded;
+          updateNodeLabelVisibility();
+        }
       });
 
     svg.call(zoom).on("dblclick.zoom", null);
@@ -1376,7 +1779,7 @@
 
   function buildVisibleGraphData() {
     const baseNodes = state.rawNodes.filter(
-      (n) => state.nodeFilters.has(n.kind) && nodePassesLanguageFilter(n)
+      (n) => isNodeVisibleByGlobalFilters(n) || state.pinnedNodeIds.has(n.id)
     );
 
     if (!state.clusterMode) {
@@ -1490,9 +1893,12 @@
     if (typeof d3 === "undefined" || !state.viewportGroup) return;
 
     if (state.simulation) {
+      state.simulation.on("tick", null);
+      state.simulation.on("end", null);
       state.simulation.stop();
       state.simulation = null;
     }
+    state.hoveredNodeId = null;
 
     const { nodes, edges } = buildVisibleGraphData();
     state.visibleNodes = nodes;
@@ -1509,9 +1915,17 @@
         n.x = saved.x;
         n.y = saved.y;
       } else {
-        const angle = (2 * Math.PI * idx) / total;
-        n.x = cx + seedRadius * Math.cos(angle);
-        n.y = cy + seedRadius * Math.sin(angle);
+        const parentSaved =
+          n.file_path && n.file_path !== n.id ? state.savedPositions.get(n.file_path) : null;
+        if (parentSaved && Number.isFinite(parentSaved.x) && Number.isFinite(parentSaved.y)) {
+          const jitterAngle = (2 * Math.PI * idx) / total;
+          n.x = parentSaved.x + 28 * Math.cos(jitterAngle);
+          n.y = parentSaved.y + 28 * Math.sin(jitterAngle);
+        } else {
+          const angle = (2 * Math.PI * idx) / total;
+          n.x = cx + seedRadius * Math.cos(angle);
+          n.y = cy + seedRadius * Math.sin(angle);
+        }
       }
     });
 
@@ -1537,6 +1951,9 @@
 
     if (nodes.length === 0) return;
 
+    const isLargeSim = nodes.length > LARGE_SIM_THRESHOLD;
+    const warmupTicks = isLargeSim ? LARGE_WARMUP_TICKS : WARMUP_TICKS;
+
     const simulation = d3
       .forceSimulation(nodes)
       .force(
@@ -1552,11 +1969,13 @@
       .force("x", d3.forceX(cx).strength(0.06))
       .force("y", d3.forceY(cy).strength(0.06));
 
+    if (isLargeSim) {
+      simulation.velocityDecay(0.58).alphaDecay(0.04).alphaMin(0.0025);
+    }
+
     // Deterministic synchronous warm-up so nodes are never stacked on initial paint
     simulation.stop();
-    for (let i = 0; i < WARMUP_TICKS; i += 1) {
-      simulation.tick();
-    }
+    simulation.tick(warmupTicks);
 
     const edgeGroup = edgesLayer
       .selectAll("g.edge-group")
@@ -1626,6 +2045,18 @@
           state.expandedFolders.delete(folderOf(d.file_path));
           rebuildAndRenderGraph(false);
         }
+      })
+      .on("mouseenter", (_event, d) => {
+        if (!d.isCluster && state.hoveredNodeId !== d.id) {
+          state.hoveredNodeId = d.id;
+          updateNodeLabelVisibility();
+        }
+      })
+      .on("mouseleave", (_event, d) => {
+        if (!d.isCluster && state.hoveredNodeId === d.id) {
+          state.hoveredNodeId = null;
+          updateNodeLabelVisibility();
+        }
       });
 
     nodeGroup
@@ -1656,6 +2087,7 @@
 
     nodeGroup
       .append("text")
+      .attr("class", "node-label")
       .attr("text-anchor", "middle")
       .attr("dy", (d) => nodeRadius(d) + 14)
       .text((d) => shortLabel(d));
@@ -1680,13 +2112,14 @@
     renderPositions();
 
     if (!state.isPaused) {
-      simulation.alpha(0.08).restart();
+      simulation.alpha(isLargeSim ? 0.14 : 0.08).restart();
     }
 
     applyGraphHighlights();
     if (shouldFitView) {
       fitView(false);
     }
+    updateNodeLabelVisibility();
   }
 
   function computeEdgePath(edge) {
@@ -1745,7 +2178,11 @@
 
     const transform = d3.zoomIdentity.translate(tx, ty).scale(scale);
     if (animate) {
-      state.svgSelection.transition().duration(240).call(state.zoomBehavior.transform, transform);
+      state.svgSelection
+        .transition()
+        .duration(350)
+        .ease(d3.easeCubicOut)
+        .call(state.zoomBehavior.transform, transform);
     } else {
       state.svgSelection.call(state.zoomBehavior.transform, transform);
     }
@@ -1762,12 +2199,31 @@
     const ty = state.height / 2 - scale * target.y;
     const next = d3.zoomIdentity.translate(tx, ty).scale(scale);
 
-    state.svgSelection.transition().duration(260).call(state.zoomBehavior.transform, next);
+    state.svgSelection
+      .transition()
+      .duration(350)
+      .ease(d3.easeCubicOut)
+      .call(state.zoomBehavior.transform, next);
   }
 
   /* ------------------------------------------------------------------------
      Visual Highlighting (Selection, Blast Radius, Path Trace, Cycles, Search)
      ------------------------------------------------------------------------ */
+
+  function updateNodeLabelVisibility() {
+    if (!state.viewportGroup) return;
+    const throttleActive =
+      state.visibleNodes.length > LARGE_LABEL_THRESHOLD && !state.zoomLabelsExpanded;
+    state.viewportGroup.selectAll(".graph-node .node-label").classed("is-label-hidden", (d) => {
+      if (!throttleActive || !d || d.isCluster || d.kind === "file") return false;
+      if (d.id === state.hoveredNodeId || d.id === state.selectedNodeId) return false;
+      if (state.impactNodeIds.has(d.id)) return false;
+      if (state.prChangedNodeIds.has(d.id) || state.prBlastNodeIds.has(d.id)) return false;
+      if (state.cycleFileSet.has(d.file_path)) return false;
+      if (state.pathNodeIds.has(d.id) || state.ragNodeIds.has(d.id)) return false;
+      return true;
+    });
+  }
 
   function applyGraphHighlights() {
     if (!state.viewportGroup) return;
@@ -1875,6 +2331,8 @@
         el.attr("marker-end", "url(#arrow-default)");
       }
     });
+
+    updateNodeLabelVisibility();
   }
 
   /* ------------------------------------------------------------------------
@@ -1904,12 +2362,15 @@
     state.proofAbort = new AbortController();
 
     try {
-      const res = await fetch(`/api/edge/${edge.id}/proof`, {
+      const res = await fetch(appendSnapshotQuery(`/api/edge/${edge.id}/proof`), {
         headers: { Accept: "application/json" },
         signal: state.proofAbort.signal,
       });
       if (!res.ok) {
-        showToast(`Could not load proof for edge #${edge.id}`, true);
+        const errPayload = await res.json().catch(() => ({}));
+        if (!handleExpiredSnapshot(res, errPayload.detail)) {
+          showToast(errPayload.detail || `Could not load proof for edge #${edge.id}`, true);
+        }
         return;
       }
       const proof = await res.json();
@@ -1958,6 +2419,8 @@
 
     const { panTo = false, switchToInspector = true, keepPath = false } = options;
 
+    pinFocusSubgraph(symbolId);
+
     state.selectedNodeId = symbolId;
     state.ragFocusEnabled = true;
     state.cycleFileSet.clear();
@@ -1985,13 +2448,6 @@
     updateUrlState();
 
     if (panTo) {
-      if (state.clusterMode) {
-        const folder = folderOf(node.file_path);
-        if (!state.expandedFolders.has(folder)) {
-          state.expandedFolders.add(folder);
-          rebuildAndRenderGraph(false);
-        }
-      }
       panToNode(symbolId);
     }
 
@@ -2000,15 +2456,18 @@
 
     try {
       const encodedId = encodePathSegments(symbolId);
-      const res = await fetch(`/api/impact/${encodedId}`, {
+      const res = await fetch(appendSnapshotQuery(`/api/impact/${encodedId}`), {
         headers: { Accept: "application/json" },
         signal: state.impactAbort.signal,
       });
       if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
         state.impactNodeIds.clear();
         renderImpactLists([], [], {});
         applyGraphHighlights();
-        showToast(`Could not load blast radius (${res.status}).`, true);
+        if (!handleExpiredSnapshot(res, errPayload.detail)) {
+          showToast(errPayload.detail || `Could not load blast radius (${res.status}).`, true);
+        }
         return;
       }
       const impact = await res.json();
@@ -2021,6 +2480,95 @@
         applyGraphHighlights();
       }
     }
+  }
+
+  function cleanDocLinkBody(body) {
+    const text = String(body || "").trim().replace(/\s+/g, " ");
+    if (!text) return "";
+    let idx = 0;
+    let parenDepth = 0;
+    while (idx < text.length) {
+      const ch = text[idx];
+      if (ch === "(") parenDepth += 1;
+      else if (ch === ")" && parenDepth > 0) parenDepth -= 1;
+      else if (/\s/.test(ch) && parenDepth === 0) break;
+      idx += 1;
+    }
+    const target = text.slice(0, idx).trim();
+    const label = text.slice(idx).trim();
+    return label || target.replace(/^#+/, "");
+  }
+
+  function unwrapInlineDocTags(text) {
+    const prefixRe = /\{@(code|literal|linkplain|link)(?=[\s}])/g;
+    let out = "";
+    let pos = 0;
+    while (pos < text.length) {
+      prefixRe.lastIndex = pos;
+      const match = prefixRe.exec(text);
+      if (!match) {
+        out += text.slice(pos);
+        break;
+      }
+      out += text.slice(pos, match.index);
+      const tag = match[1];
+      let scan = match.index + match[0].length;
+      let depth = 1;
+      while (scan < text.length && depth > 0) {
+        const ch = text[scan];
+        if (ch === "{") depth += 1;
+        else if (ch === "}") depth -= 1;
+        scan += 1;
+      }
+      if (depth !== 0) {
+        out += text.slice(match.index);
+        break;
+      }
+      const body = text.slice(match.index + match[0].length, scan - 1);
+      if (tag === "code" || tag === "literal") {
+        out += body.includes("\n") ? body.replace(/^\n+|\n+$/g, "") : body.trim();
+      } else {
+        out += cleanDocLinkBody(body);
+      }
+      pos = scan;
+    }
+    return out;
+  }
+
+  function formatDocstring(raw) {
+    if (!raw) return "";
+    const unwrapped = unwrapInlineDocTags(String(raw));
+
+    // Protect single-letter Java/TS generics (e.g. Foo<A>, Pair<B, P>)
+    const protectedTokens = [];
+    let step = unwrapped.replace(/([A-Za-z0-9_$])<([ABIPabip])>/g, (_m, prefix, letter) => {
+      const idx = protectedTokens.length;
+      protectedTokens.push(`${prefix}<${letter}>`);
+      return `\u0000GEN${idx}\u0000`;
+    });
+
+    step = step.replace(
+      /<\/?(?:p|br|h[1-6]|pre|li|div|blockquote|table|thead|tbody|tr|dt|dd|hr|ul|ol|dl)(?:\s+[^>]*)?\s*\/?>/gi,
+      "\n"
+    );
+    step = step.replace(/<\/?(?:code|i|b|em|strong|a|span|tt|td|th)(?:\s+[^>]*)?\s*\/?>/gi, "");
+
+    for (let i = 0; i < protectedTokens.length; i += 1) {
+      step = step.replaceAll(`\u0000GEN${i}\u0000`, protectedTokens[i]);
+    }
+
+    const entities = {
+      "&lt;": "<",
+      "&gt;": ">",
+      "&amp;": "&",
+      "&quot;": '"',
+      "&#39;": "'",
+      "&nbsp;": " ",
+    };
+    step = step.replace(/&(?:lt|gt|amp|quot|#39|nbsp);/g, (m) => entities[m] || m);
+
+    const trimmedLines = step.split(/\r?\n/).map((line) => line.trim());
+    return trimmedLines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
   }
 
   function renderSymbolCard(node) {
@@ -2086,11 +2634,36 @@
       els.inspectorCard.appendChild(tags);
     }
 
-    if (node.docstring) {
+    const formattedDoc = formatDocstring(node.docstring);
+    if (formattedDoc) {
+      const docWrap = document.createElement("div");
+      docWrap.className = "symbol-card-doc-wrap";
+
       const doc = document.createElement("p");
       doc.className = "symbol-card-doc";
-      doc.textContent = node.docstring;
-      els.inspectorCard.appendChild(doc);
+      doc.textContent = formattedDoc;
+
+      const lineCount = formattedDoc.split("\n").length;
+      if (formattedDoc.length > 220 || lineCount > 4) {
+        doc.classList.add("is-clamped");
+        const toggleBtn = document.createElement("button");
+        toggleBtn.type = "button";
+        toggleBtn.className = "doc-toggle-btn";
+        toggleBtn.setAttribute("aria-expanded", "false");
+        toggleBtn.textContent = "Show more";
+        toggleBtn.addEventListener("click", () => {
+          const expanded = doc.classList.toggle("is-expanded");
+          doc.classList.toggle("is-clamped", !expanded);
+          toggleBtn.setAttribute("aria-expanded", String(expanded));
+          toggleBtn.textContent = expanded ? "Show less" : "Show more";
+        });
+        docWrap.appendChild(doc);
+        docWrap.appendChild(toggleBtn);
+      } else {
+        docWrap.appendChild(doc);
+      }
+
+      els.inspectorCard.appendChild(docWrap);
     }
   }
 
@@ -2186,11 +2759,14 @@
     if (els.pathToSelect) els.pathToSelect.value = toId;
 
     const params = new URLSearchParams({ from: fromId, to: toId });
-    const res = await fetch(`/api/path?${params.toString()}`, {
+    const res = await fetch(appendSnapshotQuery("/api/path", params), {
       headers: { Accept: "application/json" },
     });
     if (!res.ok) {
-      showToast("Failed to trace dependency path.", true);
+      const errPayload = await res.json().catch(() => ({}));
+      if (!handleExpiredSnapshot(res, errPayload.detail)) {
+        showToast(errPayload.detail || "Failed to trace dependency path.", true);
+      }
       return;
     }
     const trace = await res.json();
@@ -2210,12 +2786,8 @@
 
     state.pathNodeIds = new Set(trace.node_ids || []);
     state.pathEdgeIds = new Set(trace.edge_ids || []);
-    if (state.clusterMode) {
-      (trace.node_ids || []).forEach((id) => {
-        const n = state.nodesById.get(id);
-        if (n) state.expandedFolders.add(folderOf(n.file_path));
-      });
-      rebuildAndRenderGraph(false);
+    if (pinHiddenNodes(trace.node_ids || [])) {
+      showToast("Showing traced path nodes (global filters unchanged)");
     }
 
     if (els.pathResult) {
@@ -2233,7 +2805,10 @@
         step.type = "button";
         step.className = "path-step mono";
         step.textContent = nid;
-        step.addEventListener("click", () => panToNode(nid));
+        step.addEventListener("click", () => {
+          pinHiddenNodes([nid]);
+          panToNode(nid);
+        });
         chain.appendChild(step);
       });
       els.pathResult.appendChild(chain);
@@ -2251,7 +2826,12 @@
     state.pathToId = "";
     if (els.pathToSelect) els.pathToSelect.value = "";
     if (els.pathResult) els.pathResult.hidden = true;
-    applyGraphHighlights();
+    if (state.pinnedNodeIds.size > 0 && !state.selectedNodeId && state.ragNodeIds.size === 0) {
+      state.pinnedNodeIds.clear();
+      rebuildAndRenderGraph(false);
+    } else {
+      applyGraphHighlights();
+    }
     updateUrlState();
   }
 
@@ -2265,13 +2845,22 @@
       state.activeRagSubgraphBtn.textContent = `Highlight subgraph (${count} nodes)`;
       state.activeRagSubgraphBtn = null;
     }
-    if (updateHighlights) applyGraphHighlights();
+    if (updateHighlights) {
+      if (state.pinnedNodeIds.size > 0 && !state.selectedNodeId && state.pathNodeIds.size === 0) {
+        state.pinnedNodeIds.clear();
+        rebuildAndRenderGraph(false);
+      } else {
+        applyGraphHighlights();
+      }
+    }
   }
 
   function clearSelection(shouldFit = false) {
     if (state.impactAbort) state.impactAbort.abort();
 
+    const hadPinned = state.pinnedNodeIds.size > 0;
     state.selectedNodeId = null;
+    state.pinnedNodeIds.clear();
     state.ragFocusEnabled = true;
     state.impactNodeIds.clear();
     state.pathNodeIds.clear();
@@ -2300,6 +2889,8 @@
       state.langFilters = new Set(state.availableLanguages);
       renderLanguageFilters();
       renderSymbolTree();
+      rebuildAndRenderGraph(false);
+    } else if (hadPinned) {
       rebuildAndRenderGraph(false);
     } else {
       applyGraphHighlights();
@@ -2510,28 +3101,32 @@
     const wasSame = state.activeRagSubgraphBtn === btn;
     clearRagHighlights(false);
     if (wasSame) {
-      applyGraphHighlights();
+      if (state.pinnedNodeIds.size > 0 && !state.selectedNodeId && state.pathNodeIds.size === 0) {
+        state.pinnedNodeIds.clear();
+        rebuildAndRenderGraph(false);
+      } else {
+        applyGraphHighlights();
+      }
       return;
     }
 
-    state.ragNodeIds = new Set(nodeIds || []);
+    const cappedIds = (nodeIds || []).slice(0, SELECTIVE_REVEAL_RAG_CAP);
+    state.ragNodeIds = new Set(cappedIds);
     state.ragEdgeIds = new Set(edgeIds || []);
     state.activeRagSubgraphBtn = btn;
     btn.classList.add("is-active");
     btn.setAttribute("aria-pressed", "true");
     btn.textContent = "Clear subgraph highlight";
 
-    if (state.clusterMode) {
-      state.ragNodeIds.forEach((nid) => {
-        const node = state.nodesById.get(nid);
-        if (node) state.expandedFolders.add(folderOf(node.file_path));
-      });
-      rebuildAndRenderGraph(false);
-    } else {
+    const revealed = pinHiddenNodes(cappedIds, SELECTIVE_REVEAL_RAG_CAP);
+    if (!revealed && !state.clusterMode) {
       applyGraphHighlights();
     }
+    if (revealed) {
+      showToast("Showing highlighted subgraph nodes (global filters unchanged)");
+    }
 
-    const firstNodeId = (nodeIds || []).find((id) => state.nodesById.has(id));
+    const firstNodeId = cappedIds.find((id) => state.nodesById.has(id));
     if (firstNodeId) panToNode(firstNodeId);
   }
 
@@ -2637,6 +3232,9 @@
       max_hops: 2,
       max_nodes: 30,
     };
+    if (state.snapshotId) {
+      reqBody.snapshot_id = state.snapshotId;
+    }
     if (state.selectedNodeId && state.ragFocusEnabled) {
       reqBody.focus_node_id = state.selectedNodeId;
     }
@@ -2655,6 +3253,7 @@
       loadingMsg.remove();
 
       if (!res.ok) {
+        handleExpiredSnapshot(res, payload.detail);
         appendRagError(payload.detail || `Ask GraphRAG failed (${res.status}).`);
         return;
       }
@@ -2714,10 +3313,7 @@
             state.pathNodeIds.clear();
             state.pathEdgeIds.clear();
             state.cycleFileSet = new Set(cycle.files);
-            if (state.clusterMode) {
-              cycle.files.forEach((fp) => state.expandedFolders.add(folderOf(fp)));
-              rebuildAndRenderGraph(false);
-            }
+            pinHiddenNodes(cycle.files);
             applyGraphHighlights();
             if (cycle.files[0]) panToNode(cycle.files[0]);
           });
@@ -3098,6 +3694,9 @@
           state.nodeFilters.add(kind);
           btn.classList.add("is-active");
           btn.setAttribute("aria-pressed", "true");
+          if (kind === "function") {
+            state.pinnedNodeIds.clear();
+          }
         }
         renderSymbolTree();
         rebuildAndRenderGraph(false);
@@ -3125,7 +3724,8 @@
       els.hideTestsToggle.addEventListener("change", () => {
         state.hideTests = Boolean(els.hideTestsToggle.checked);
         updateUrlState();
-        loadGraph().catch((err) => showToast(err.message, true));
+        renderSymbolTree();
+        rebuildAndRenderGraph(false);
       });
     }
 
@@ -3363,12 +3963,28 @@
 
     try {
       const swap = parseUrlSwapLocation();
+      await Promise.all([loadStatus(), loadRagStatus()]);
+      const showcaseItems = state.publicMode ? await loadShowcaseList() : [];
+
       if (swap) {
         if (els.repoInput) els.repoInput.value = swap.url;
-        await Promise.all([loadStatus(), loadRagStatus()]);
         await runIndexOrPr(swap.url, { preserveQuery: true });
+      } else if (initial.repo) {
+        if (els.repoInput) els.repoInput.value = initial.repo;
+        await runIndexOrPr(initial.repo, { preserveQuery: true });
       } else {
-        await Promise.all([loadStatus(), loadGraph(), loadHealth(), loadRagStatus()]);
+        await Promise.all([
+          loadGraph({ applyAutoGuard: true, respectInitialHideTests: initial.hideTests }),
+          loadHealth(),
+        ]);
+        if (state.publicMode && state.rawNodes.length === 0 && showcaseItems.length > 0) {
+          const firstWarm = showcaseItems.find((item) => item.warm && item.snapshot_id);
+          if (firstWarm) {
+            await loadShowcaseRepo(firstWarm, { preserveQuery: true });
+          }
+        } else if (state.lastAutoGuardNotice) {
+          showToast(state.lastAutoGuardNotice, false, 5200);
+        }
       }
 
       if (initial.node && state.nodesById.has(initial.node)) {

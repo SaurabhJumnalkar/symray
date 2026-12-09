@@ -24,7 +24,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=7" />
+  <link rel="stylesheet" href="/static/styles.css?v=12" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -161,6 +161,11 @@
       </button>
     </div>
   </header>
+
+  <div id="showcase-bar" class="showcase-bar" hidden aria-label="Example repositories">
+    <span class="showcase-label">Try showcase:</span>
+    <div id="showcase-chips" class="showcase-chips"></div>
+  </div>
 
   <main class="workspace">
     <!-- Left Sidebar: Filters & Folder-Grouped Symbol Tree -->
@@ -725,6 +730,6 @@
   <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=12"></script>
 </body>
 </html>

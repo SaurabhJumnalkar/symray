@@ -20,7 +20,7 @@ from repograph.core.models import (
     ParseResult,
     SymbolNode,
 )
-from repograph.core.parser_base import IGNORED_DIRS, BaseParser, trim_snippet
+from repograph.core.parser_base import IGNORED_DIRS, BaseParser, clean_doc_comment, trim_snippet
 
 JS_EXTENSIONS: tuple[str, ...] = (".js", ".jsx", ".mjs", ".cjs")
 TS_EXTENSIONS: tuple[str, ...] = (".ts", ".tsx")
@@ -248,22 +248,7 @@ def _node_text(node: Node | None, src_bytes: bytes) -> str:
 
 
 def _clean_jsdoc(raw: str) -> str:
-    text = raw.strip()
-    if text.startswith("/**") and text.endswith("*/"):
-        text = text[3:-2]
-    elif text.startswith("/*") and text.endswith("*/"):
-        text = text[2:-2]
-    elif text.startswith("//"):
-        return text.lstrip("/").strip()
-
-    cleaned_lines: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("*"):
-            stripped = stripped[1:].strip()
-        if stripped:
-            cleaned_lines.append(stripped)
-    return "\n".join(cleaned_lines)
+    return clean_doc_comment(raw)
 
 
 def _leading_comment_for(node: Node, src_bytes: bytes) -> str:

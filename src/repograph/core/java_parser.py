@@ -19,7 +19,7 @@ from repograph.core.models import (
     ParseResult,
     SymbolNode,
 )
-from repograph.core.parser_base import IGNORED_DIRS, BaseParser, trim_snippet
+from repograph.core.parser_base import IGNORED_DIRS, BaseParser, clean_doc_comment, trim_snippet
 
 JAVA_EXTENSIONS: tuple[str, ...] = (".java",)
 
@@ -99,22 +99,7 @@ def _node_text(node: Node | None, src_bytes: bytes) -> str:
 
 
 def _clean_javadoc(raw: str) -> str:
-    text = raw.strip()
-    if text.startswith("/**") and text.endswith("*/"):
-        text = text[3:-2]
-    elif text.startswith("/*") and text.endswith("*/"):
-        text = text[2:-2]
-    elif text.startswith("//"):
-        return text.lstrip("/").strip()
-
-    lines: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("*"):
-            stripped = stripped[1:].strip()
-        if stripped:
-            lines.append(stripped)
-    return "\n".join(lines)
+    return clean_doc_comment(raw)
 
 
 def _leading_javadoc(node: Node, src_bytes: bytes) -> str:

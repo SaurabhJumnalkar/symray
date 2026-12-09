@@ -30,4 +30,4 @@ repograph analyze
 | `REPOGRAPH_CACHE_DIR` | OS user cache | Override GitHub snapshot cache directory |
 | `REPOGRAPH_GITHUB_TOKEN` | `""` | Optional GitHub token for higher API rate limits |
 | `REPOGRAPH_MAX_FILES` | `1500` | Maximum source files parsed per repository |
-| `REPOGRAPH_SHOWCASE_REPOS` | `karpathy/nanoGPT,expressjs/express,google/gson` | Showcase repositories for public mode |
+| `REPOGRAPH_SHOWCASE_REPOS` | `karpathy/nanoGPT,expressjs/express,auth0/java-jwt` | Showcase repositories for public mode |

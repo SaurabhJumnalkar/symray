@@ -63,7 +63,7 @@ class ShowcaseRepo:
 DEFAULT_SHOWCASE_REPOS: tuple[ShowcaseRepo, ...] = (
     ShowcaseRepo(owner="karpathy", repo="nanoGPT", label="nanoGPT", language="Python"),
     ShowcaseRepo(owner="expressjs", repo="express", label="express", language="JavaScript"),
-    ShowcaseRepo(owner="google", repo="gson", label="gson", language="Java"),
+    ShowcaseRepo(owner="auth0", repo="java-jwt", label="java-jwt", language="Java"),
 )
 
 _REPO_SEG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
