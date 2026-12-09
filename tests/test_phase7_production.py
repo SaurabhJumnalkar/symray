@@ -1,0 +1,560 @@
+"""Offline Phase 7A tests: snapshot isolation, rate limiting, showcase/prewarm, and packaging."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import sqlite3
+import tomllib
+import zipfile
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+from typer.testing import CliRunner
+
+from repograph import __version__
+from repograph.api.app import STATIC_DIR, create_app
+from repograph.api.rate_limit import SlidingWindowRateLimiter
+from repograph.cli import app as cli_app
+from repograph.cli import prewarm_showcase_cache
+from repograph.config import Settings, ShowcaseRepo, resolve_local_db_path
+from repograph.core.models import NodeKind, ParseResult, RepoMeta, SymbolNode
+from repograph.core.store import GraphStore
+from repograph.github.cache import LOCAL_SNAPSHOT_ID, SnapshotCache
+
+SAMPLE_REPO = Path(__file__).parent / "fixtures" / "sample_repo"
+JS_TS_REPO = Path(__file__).parent / "fixtures" / "js_ts_repo"
+
+
+def _zip_directory(directory: Path, wrapper_root: str) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for path in sorted(directory.rglob("*")):
+            if path.is_dir() or "__pycache__" in path.parts:
+                continue
+            rel = path.relative_to(directory).as_posix()
+            zf.write(path, arcname=f"{wrapper_root}/{rel}")
+    return buf.getvalue()
+
+
+def _write_minimal_db(path: Path, name: str) -> None:
+    with GraphStore(path) as store:
+        store.save_graph(
+            RepoMeta(repo_name=name, commit_sha="sha1"),
+            ParseResult(
+                nodes=[
+                    SymbolNode(
+                        id="a.py",
+                        kind=NodeKind.FILE,
+                        name="a.py",
+                        file_path="a.py",
+                        start_line=1,
+                        end_line=2,
+                    )
+                ]
+            ),
+        )
+
+
+def _make_multi_repo_github_client(
+    repos: dict[str, tuple[str, bytes]],
+) -> tuple[httpx.Client, dict[str, int]]:
+    """Build an offline MockTransport client serving `(sha, zip_bytes)` per `owner/repo`."""
+    downloads: dict[str, int] = {slug.lower(): 0 for slug in repos}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        for slug, (sha, zip_bytes) in repos.items():
+            owner, repo = slug.split("/", 1)
+            if path == f"/repos/{owner}/{repo}":
+                return httpx.Response(200, json={"default_branch": "main", "private": False})
+            if path == f"/repos/{owner}/{repo}/commits/main":
+                return httpx.Response(200, json={"sha": sha})
+            if path == f"/repos/{owner}/{repo}/zipball/{sha}":
+                downloads[slug.lower()] += 1
+                return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    return client, downloads
+
+
+def test_multi_user_snapshot_isolation_and_interleaved_reads(tmp_path: Path) -> None:
+    alpha_zip = _zip_directory(SAMPLE_REPO, "acme-alpha-aaa1111")
+    beta_zip = _zip_directory(JS_TS_REPO, "acme-beta-bbb2222")
+    gh_client, _ = _make_multi_repo_github_client(
+        {
+            "acme/alpha": ("aaa1111", alpha_zip),
+            "acme/beta": ("bbb2222", beta_zip),
+        }
+    )
+
+    def llm_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content.decode("utf-8"))
+        user_msg = payload["messages"][-1]["content"]
+        if "hub.py" in user_msg:
+            answer = "Python helper hub at hub.py:1."
+        elif "service.ts" in user_msg:
+            answer = "TypeScript service at src/service.ts:1."
+        else:
+            answer = "Repository summary."
+        return httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": answer}}]},
+        )
+
+    llm_client = httpx.Client(transport=httpx.MockTransport(llm_handler))
+    settings = Settings(
+        public_mode=True,
+        db_path=tmp_path / "default.db",
+        cache_dir=tmp_path / "cache",
+        rate_limit_enabled=False,
+    )
+    app = create_app(
+        db_path=settings.db_path,
+        settings=settings,
+        github_client=gh_client,
+        llm_client=llm_client,
+    )
+    client = TestClient(app)
+
+    res_a = client.post("/api/index", json={"url": "acme/alpha"})
+    assert res_a.status_code == 200, res_a.text
+    snap_a = res_a.json()["snapshot_id"]
+    assert snap_a.startswith("gh_")
+
+    # User B indexes a completely different repo concurrently
+    res_b = client.post("/api/index", json={"url": "acme/beta"})
+    assert res_b.status_code == 200, res_b.text
+    snap_b = res_b.json()["snapshot_id"]
+    assert snap_b.startswith("gh_")
+    assert snap_a != snap_b
+
+    # User A pinned to snap_a still sees acme/alpha even though snap_b was indexed last
+    status_a = client.get("/api/status", params={"snapshot_id": snap_a}).json()
+    status_b = client.get("/api/status", params={"snapshot_id": snap_b}).json()
+    assert status_a["repo_meta"]["repo_name"] == "acme/alpha"
+    assert status_a["snapshot_id"] == snap_a
+    assert status_b["repo_meta"]["repo_name"] == "acme/beta"
+    assert status_b["snapshot_id"] == snap_b
+
+    graph_a = client.get("/api/graph", params={"snapshot_id": snap_a}).json()
+    graph_b = client.get("/api/graph", params={"snapshot_id": snap_b}).json()
+    ids_a = {n["id"] for n in graph_a["nodes"]}
+    ids_b = {n["id"] for n in graph_b["nodes"]}
+    assert "hub.py" in ids_a and "src/service.ts" not in ids_a
+    assert "src/service.ts" in ids_b and "hub.py" not in ids_b
+
+    # Impact, path, edge proof, health, and ask respect snapshot_id
+    impact_a = client.get(
+        "/api/impact/hub.py::normalize_token", params={"snapshot_id": snap_a}
+    )
+    assert impact_a.status_code == 200
+    assert client.get(
+        "/api/impact/hub.py::normalize_token", params={"snapshot_id": snap_b}
+    ).status_code == 404
+
+    health_a = client.get("/api/health", params={"snapshot_id": snap_a}).json()
+    health_b = client.get("/api/health", params={"snapshot_id": snap_b}).json()
+    assert any(c["files"] == ["cycle_a.py", "cycle_b.py"] for c in health_a["cycles"])
+    assert any("src/cycle_x.js" in c["files"] for c in health_b["cycles"])
+
+    edge_a_id = graph_a["edges"][0]["id"]
+    proof_a = client.get(
+        f"/api/edge/{edge_a_id}/proof", params={"snapshot_id": snap_a}
+    ).json()
+    assert proof_a["source_id"] == graph_a["edges"][0]["source_id"]
+
+    byok = {"base_url": "https://api.openai.com/v1", "api_key": "k", "model": "m"}
+    ask_a = client.post(
+        "/api/ask",
+        json={
+            "question": "Explain hub.py",
+            "snapshot_id": snap_a,
+            "focus_node_id": "hub.py",
+            "byok": byok,
+        },
+    )
+    assert ask_a.status_code == 200, ask_a.text
+    assert "hub.py" in ask_a.json()["answer"]
+
+    # Missing / expired gh_* snapshot returns 404 instead of falling back
+    missing = client.get("/api/graph", params={"snapshot_id": "gh_0000000000000000"})
+    assert missing.status_code == 404
+
+    # Interleaved async burst across both snapshots has zero cross-talk
+    async def burst() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as ac:
+            tasks = []
+            for _ in range(5):
+                tasks.append(ac.get("/api/status", params={"snapshot_id": snap_a}))
+                tasks.append(ac.get("/api/status", params={"snapshot_id": snap_b}))
+            responses = await asyncio.gather(*tasks)
+            for idx, resp in enumerate(responses):
+                assert resp.status_code == 200
+                expected = "acme/alpha" if idx % 2 == 0 else "acme/beta"
+                assert resp.json()["repo_meta"]["repo_name"] == expected
+
+    asyncio.run(burst())
+
+
+def test_snapshot_cache_lease_protection_and_schema_migration(tmp_path: Path) -> None:
+    # 1. Verify legacy cache_index.db without snapshot_id migrates automatically
+    legacy_dir = tmp_path / "legacy_cache"
+    (legacy_dir / "snapshots").mkdir(parents=True, exist_ok=True)
+    snap_file = legacy_dir / "snapshots" / "acme__legacy__sha1__e3b0c44298.db"
+    _write_minimal_db(snap_file, "acme/legacy")
+    conn = sqlite3.connect(str(legacy_dir / "cache_index.db"))
+    with conn:
+        conn.execute(
+            """
+            CREATE TABLE snapshots (
+                cache_key TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
+                repo TEXT NOT NULL,
+                commit_sha TEXT NOT NULL,
+                subdir TEXT NOT NULL,
+                db_file TEXT NOT NULL,
+                size_bytes INT NOT NULL,
+                created_at REAL NOT NULL,
+                last_accessed_at REAL NOT NULL
+            );
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO snapshots(
+                cache_key, owner, repo, commit_sha, subdir, db_file,
+                size_bytes, created_at, last_accessed_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            ("acme/legacy@sha1:", "acme", "legacy", "sha1", "", str(snap_file), 100, 1e12, 1e12),
+        )
+    conn.close()
+
+    migrated = SnapshotCache(legacy_dir)
+    expected_id = SnapshotCache.make_snapshot_id_for("acme", "legacy", "sha1", "")
+    with migrated.acquire_snapshot(expected_id, now=1e12) as pinned:
+        assert pinned is not None
+        assert pinned.snapshot_id == expected_id
+        assert pinned.db_file == snap_file
+
+    # 2. Active reader lease prevents LRU eviction and defers purge unlink until released
+    tiny_cache = SnapshotCache(tmp_path / "tiny_lease", ttl_seconds=600, max_bytes=1)
+    src_db = tmp_path / "src.db"
+    _write_minimal_db(src_db, "acme/one")
+    snap1 = tiny_cache.store_snapshot(
+        owner="acme", repo="one", commit_sha="sha1", subdir="", source_db_path=src_db, now=10.0
+    )
+    assert snap1 is not None
+
+    with tiny_cache.acquire_snapshot(snap1.snapshot_id, now=15.0) as leased:
+        assert leased is not None
+        assert tiny_cache.active_lease_count(snap1.snapshot_id) == 1
+
+        _write_minimal_db(src_db, "acme/two")
+        snap2 = tiny_cache.store_snapshot(
+            owner="acme",
+            repo="two",
+            commit_sha="sha2",
+            subdir="",
+            source_db_path=src_db,
+            now=20.0,
+        )
+        assert snap2 is not None
+        # Because snap1 is pinned, LRU eviction must not delete its DB file
+        assert snap1.db_file.is_file()
+
+        # Purging while pinned removes DB index entry but defers file unlink until lease ends
+        assert tiny_cache.purge("acme", "one") == 1
+        assert snap1.db_file.is_file()
+
+    # Once lease exits, deferred file is cleaned up and snapshot_id is gone
+    assert not snap1.db_file.is_file()
+    with tiny_cache.acquire_snapshot(snap1.snapshot_id, now=25.0) as after:
+        assert after is None
+    assert LOCAL_SNAPSHOT_ID == "local"
+
+
+def test_rate_limiter_cache_hit_exemption_and_trust_proxy(tmp_path: Path) -> None:
+    alpha_zip = _zip_directory(SAMPLE_REPO, "acme-alpha-sha1")
+    beta_zip = _zip_directory(SAMPLE_REPO, "acme-beta-sha2")
+    gamma_zip = _zip_directory(SAMPLE_REPO, "acme-gamma-sha3")
+    gh_client, downloads = _make_multi_repo_github_client(
+        {
+            "acme/alpha": ("sha1", alpha_zip),
+            "acme/beta": ("sha2", beta_zip),
+            "acme/gamma": ("sha3", gamma_zip),
+        }
+    )
+
+    now = [1000.0]
+    limiter = SlidingWindowRateLimiter(window_seconds=600, clock=lambda: now[0])
+    settings = Settings(
+        public_mode=True,
+        db_path=tmp_path / "rl.db",
+        cache_dir=tmp_path / "rl_cache",
+        rate_limit_index_per_10m=2,
+        rate_limit_ask_per_10m=2,
+        trust_proxy=False,
+    )
+    llm_client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _req: httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+        )
+    )
+    app = create_app(
+        db_path=settings.db_path,
+        settings=settings,
+        github_client=gh_client,
+        llm_client=llm_client,
+        rate_limiter=limiter,
+    )
+    client = TestClient(app)
+
+    # 1. Two uncached repos succeed; trust_proxy=False ignores spoofed X-Forwarded-For
+    assert (
+        client.post(
+            "/api/index",
+            json={"url": "acme/alpha"},
+            headers={"X-Forwarded-For": "203.0.113.10"},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            "/api/index",
+            json={"url": "acme/beta"},
+            headers={"X-Forwarded-For": "203.0.113.11"},
+        ).status_code
+        == 200
+    )
+
+    # 2. Cached hit does NOT fail or consume quota even when uncached limit is reached
+    cached_hit = client.post("/api/index", json={"url": "acme/alpha"})
+    assert cached_hit.status_code == 200
+    assert cached_hit.json()["cached"] is True
+    assert downloads["acme/alpha"] == 1
+
+    # 3. Third uncached repo hits 429 + Retry-After
+    blocked = client.post(
+        "/api/index",
+        json={"url": "acme/gamma"},
+        headers={"X-Forwarded-For": "203.0.113.99"},
+    )
+    assert blocked.status_code == 429
+    assert int(blocked.headers["retry-after"]) >= 1
+
+    # 4. Advancing clock past 10m window restores quota
+    now[0] += 601.0
+    unblocked = client.post("/api/index", json={"url": "acme/gamma"})
+    assert unblocked.status_code == 200
+
+    # 5. trust_proxy=True isolates rate limits by X-Real-IP / rightmost X-Forwarded-For
+    trusted_limiter = SlidingWindowRateLimiter(window_seconds=600, clock=lambda: now[0])
+    trusted_settings = Settings(
+        public_mode=True,
+        db_path=tmp_path / "rl_trusted.db",
+        cache_dir=tmp_path / "rl_trusted_cache",
+        rate_limit_index_per_10m=1,
+        rate_limit_ask_per_10m=2,
+        trust_proxy=True,
+    )
+    trusted_app = create_app(
+        db_path=trusted_settings.db_path,
+        settings=trusted_settings,
+        github_client=gh_client,
+        llm_client=llm_client,
+        rate_limiter=trusted_limiter,
+    )
+    trusted_client = TestClient(trusted_app)
+    assert (
+        trusted_client.post(
+            "/api/index",
+            json={"url": "acme/alpha"},
+            headers={"X-Real-IP": "198.51.100.1"},
+        ).status_code
+        == 200
+    )
+    # Same IP blocked on uncached beta
+    assert (
+        trusted_client.post(
+            "/api/index",
+            json={"url": "acme/beta"},
+            headers={"X-Real-IP": "198.51.100.1"},
+        ).status_code
+        == 429
+    )
+    # Different real IP succeeds
+    assert (
+        trusted_client.post(
+            "/api/index",
+            json={"url": "acme/beta"},
+            headers={"X-Forwarded-For": "1.2.3.4, 198.51.100.2"},
+        ).status_code
+        == 200
+    )
+
+    # 6. /api/ask enforces rate_limit_ask_per_10m
+    byok = {"base_url": "https://api.openai.com/v1", "api_key": "k", "model": "m"}
+    assert (
+        trusted_client.post(
+            "/api/ask",
+            json={"question": "q1", "byok": byok},
+            headers={"X-Real-IP": "198.51.100.1"},
+        ).status_code
+        == 200
+    )
+    assert (
+        trusted_client.post(
+            "/api/ask",
+            json={"question": "q2", "byok": byok},
+            headers={"X-Real-IP": "198.51.100.1"},
+        ).status_code
+        == 200
+    )
+    ask_blocked = trusted_client.post(
+        "/api/ask",
+        json={"question": "q3", "byok": byok},
+        headers={"X-Real-IP": "198.51.100.1"},
+    )
+    assert ask_blocked.status_code == 429
+    assert int(ask_blocked.headers["retry-after"]) >= 1
+
+
+def test_healthz_showcase_and_offline_prewarm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    nano_zip = _zip_directory(SAMPLE_REPO, "karpathy-nanoGPT-sha_py")
+    express_zip = _zip_directory(JS_TS_REPO, "expressjs-express-sha_js")
+    gh_client, downloads = _make_multi_repo_github_client(
+        {
+            "karpathy/nanoGPT": ("sha_py", nano_zip),
+            "expressjs/express": ("sha_js", express_zip),
+        }
+    )
+
+    def fail_on_network(_req: httpx.Request) -> httpx.Response:
+        raise AssertionError("GET /api/showcase must not trigger outbound network requests")
+
+    settings = Settings(
+        public_mode=True,
+        db_path=tmp_path / "showcase.db",
+        cache_dir=tmp_path / "showcase_cache",
+        showcase_repos=(
+            ShowcaseRepo("karpathy", "nanoGPT", "nanoGPT", "Python"),
+            ShowcaseRepo("expressjs", "express", "express", "JavaScript"),
+        ),
+    )
+    app = create_app(
+        db_path=settings.db_path,
+        settings=settings,
+        github_client=httpx.Client(transport=httpx.MockTransport(fail_on_network)),
+    )
+    client = TestClient(app)
+
+    healthz = client.get("/api/healthz")
+    assert healthz.status_code == 200
+    assert healthz.json() == {"status": "ok", "public_mode": True, "cached_snapshots": 0}
+
+    cold_showcase = client.get("/api/showcase")
+    assert cold_showcase.status_code == 200
+    cold_data = cold_showcase.json()
+    assert cold_data["public_mode"] is True
+    assert [r["full_name"] for r in cold_data["repos"]] == [
+        "karpathy/nanoGPT",
+        "expressjs/express",
+    ]
+    assert all(r["warm"] is False for r in cold_data["repos"])
+
+    # Prewarm offline via helper
+    first_run = prewarm_showcase_cache(settings, github_client=gh_client)
+    assert [r.status for r in first_run] == ["warmed", "warmed"]
+    assert downloads["karpathy/nanogpt"] == 1
+    assert downloads["expressjs/express"] == 1
+
+    # Second run detects warm cache without re-downloading zipballs
+    second_run = prewarm_showcase_cache(settings, github_client=gh_client)
+    assert [r.status for r in second_run] == ["cached", "cached"]
+    assert downloads["karpathy/nanogpt"] == 1
+
+    # Now /api/healthz and /api/showcase reflect the warm cache
+    assert client.get("/api/healthz").json()["cached_snapshots"] == 2
+    warm_showcase = client.get("/api/showcase").json()
+    assert all(r["warm"] is True for r in warm_showcase["repos"])
+    assert all(r["snapshot_id"].startswith("gh_") for r in warm_showcase["repos"])
+    assert all(r["node_count"] > 0 for r in warm_showcase["repos"])
+
+    # CLI `repograph prewarm` works cleanly
+    monkeypatch.setattr("repograph.cli.prewarm_showcase_cache", lambda *_a, **_kw: first_run)
+    runner = CliRunner()
+    cli_res = runner.invoke(cli_app, ["prewarm", "--cache-dir", str(settings.cache_dir)])
+    assert cli_res.exit_code == 0, cli_res.output
+    assert "karpathy/nanoGPT" in cli_res.output
+
+
+def test_config_env_aliases_and_pypi_cwd_cli_readiness(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("REPOGRAPH_GITHUB_TOKEN", "ghp_repograph_pref")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_fallback")
+    monkeypatch.setenv("REPOGRAPH_MAX_FILES", "777")
+    monkeypatch.setenv("REPOGRAPH_MAX_PY_FILES", "500")
+    monkeypatch.setenv(
+        "REPOGRAPH_SHOWCASE_REPOS",
+        "octocat/Hello-World:Hello:Python,vercel/next.js",
+    )
+    loaded = Settings.from_env()
+    assert loaded.github_token == "ghp_repograph_pref"
+    assert loaded.max_py_files == 777
+    assert len(loaded.showcase_repos) == 2
+    assert loaded.showcase_repos[0].label == "Hello"
+    assert loaded.showcase_repos[1].full_name == "vercel/next.js"
+
+    # PyPI pyproject.toml checks
+    repo_root = Path(__file__).resolve().parent.parent
+    pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["license"] == "MIT"
+    assert pyproject["project"]["readme"] == "README.md"
+    assert (repo_root / "README.md").is_file()
+    assert "api/static/*" in pyproject["tool"]["setuptools"]["package-data"]["repograph"]
+    assert (STATIC_DIR / "index.html").is_file()
+    assert (STATIC_DIR / "styles.css").is_file()
+    assert (STATIC_DIR / "app.js").is_file()
+
+    # --version flag
+    runner = CliRunner()
+    ver_res = runner.invoke(cli_app, ["--version"])
+    assert ver_res.exit_code == 0
+    assert __version__ in ver_res.output
+
+    # CWD-safe `repograph serve <path>` writes DB to OS user cache, not target repo or CWD
+    monkeypatch.delenv("REPOGRAPH_DB_PATH", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local_appdata"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
+    resolved_db = resolve_local_db_path(target_path=SAMPLE_REPO)
+    assert not resolved_db.is_relative_to(SAMPLE_REPO)
+
+    served_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        "uvicorn.run",
+        lambda app_obj, host, port, log_level: served_calls.append(
+            {"host": host, "port": port, "db": app_obj.state.db_path}
+        ),
+    )
+    cwd_dir = tmp_path / "random_cwd"
+    cwd_dir.mkdir()
+    monkeypatch.chdir(cwd_dir)
+    serve_res = runner.invoke(cli_app, ["serve", str(SAMPLE_REPO), "--port", "9010"])
+    assert serve_res.exit_code == 0, serve_res.output
+    assert len(served_calls) == 1
+    assert served_calls[0]["port"] == 9010
+    assert Path(served_calls[0]["db"]).is_file()
+    assert not (cwd_dir / ".repograph.db").exists()
+    assert not (SAMPLE_REPO / ".repograph.db").exists()

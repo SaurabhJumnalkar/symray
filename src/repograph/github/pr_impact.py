@@ -39,6 +39,7 @@ class PrChangedFile(BaseModel):
 class PrImpactResult(BaseModel):
     """Aggregated blast radius, affected tests, and cycles for a GitHub PR."""
 
+    snapshot_id: str = "local"
     pr_meta: PrMeta
     repo_meta: RepoMeta
     node_count: int
@@ -61,6 +62,7 @@ def analyze_pr_impact(
     pr_files: list[PullRequestFile],
     cached: bool = False,
     max_depth: int = 5,
+    snapshot_id: str = "local",
 ) -> PrImpactResult:
     """Map PR changed Python files to indexed nodes and aggregate upstream blast radius."""
     meta = store.get_meta()
@@ -130,6 +132,7 @@ def analyze_pr_impact(
     health = analyzer.analyze_health()
 
     return PrImpactResult(
+        snapshot_id=snapshot_id,
         pr_meta=PrMeta(
             number=pr_info.number,
             title=pr_info.title,

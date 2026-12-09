@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import concurrent.futures
+import tempfile
 import threading
 from collections import defaultdict
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
@@ -15,6 +18,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from repograph.api.rate_limit import SlidingWindowRateLimiter, enforce_rate_limit
 from repograph.config import Settings, get_settings
 from repograph.core.analyzer import GraphAnalyzer, SymbolNotFoundError
 from repograph.core.models import (
@@ -29,7 +33,7 @@ from repograph.core.models import (
 )
 from repograph.core.registry import ParserRegistry
 from repograph.core.store import GraphStore
-from repograph.github.cache import SnapshotCache
+from repograph.github.cache import LOCAL_SNAPSHOT_ID, SnapshotCache
 from repograph.github.fetcher import GitHubFetcher, GitHubFetchError, PullRequestInfo
 from repograph.github.pr_impact import PrImpactResult, analyze_pr_impact
 from repograph.github.url_parser import (
@@ -61,9 +65,39 @@ class StatusResponse(BaseModel):
     """Repository status and workspace mode payload."""
 
     public_mode: bool
+    snapshot_id: str = LOCAL_SNAPSHOT_ID
     repo_meta: RepoMeta
     node_count: int
     edge_count: int
+
+
+class HealthzResponse(BaseModel):
+    """Container health and readiness check payload."""
+
+    status: str = "ok"
+    public_mode: bool
+    cached_snapshots: int
+
+
+class ShowcaseRepoItem(BaseModel):
+    """Configured showcase repository and its current cache warmth."""
+
+    owner: str
+    repo: str
+    full_name: str
+    label: str
+    language: str
+    warm: bool
+    snapshot_id: str | None = None
+    node_count: int = 0
+    edge_count: int = 0
+
+
+class ShowcaseResponse(BaseModel):
+    """List of configured showcase repositories."""
+
+    public_mode: bool
+    repos: list[ShowcaseRepoItem] = Field(default_factory=list)
 
 
 class FolderCluster(BaseModel):
@@ -79,6 +113,7 @@ class FolderCluster(BaseModel):
 class GraphResponse(BaseModel):
     """Filtered graph nodes, edges, and optional folder clusters."""
 
+    snapshot_id: str = LOCAL_SNAPSHOT_ID
     meta: RepoMeta
     nodes: list[SymbolNode] = Field(default_factory=list)
     edges: list[DependencyEdge] = Field(default_factory=list)
@@ -118,6 +153,7 @@ class IndexResponse(BaseModel):
     """Result returned after indexing a repository."""
 
     status: str
+    snapshot_id: str = LOCAL_SNAPSHOT_ID
     repo_meta: RepoMeta
     node_count: int
     edge_count: int
@@ -153,6 +189,7 @@ class AskRequest(BaseModel):
     """Payload for GraphRAG question answering."""
 
     question: str = Field(..., min_length=1, max_length=4000)
+    snapshot_id: str | None = None
     focus_node_id: str | None = None
     max_hops: int = Field(default=2, ge=0, le=5)
     max_nodes: int = Field(default=30, ge=1, le=100)
@@ -179,8 +216,49 @@ class AskResponse(BaseModel):
 
 
 def _open_store(request: Request) -> GraphStore:
-    """Open a GraphStore bound to the active request's worker thread."""
+    """Open a GraphStore bound to the default/local SQLite database."""
     return GraphStore(request.app.state.db_path)
+
+
+@contextmanager
+def _open_snapshot_store(
+    request: Request,
+    snapshot_id: str | None = None,
+) -> Iterator[tuple[GraphStore, str]]:
+    """Open a short-lived GraphStore pinned to `snapshot_id`, with safe default fallback.
+
+    - Explicit `gh_*` snapshot IDs are resolved strictly from `SnapshotCache` under a
+      reader lease; missing or expired snapshots raise HTTP 404.
+    - Explicit `"local"` opens `app.state.db_path`.
+    - Omitted `snapshot_id` checks `app.state.active_snapshot_id` for backward compatibility
+      with single-user CLI/test callers, falling back to `app.state.db_path`.
+    """
+    requested = (snapshot_id or "").strip()
+    cache: SnapshotCache = request.app.state.snapshot_cache
+
+    if requested and requested != LOCAL_SNAPSHOT_ID:
+        with cache.acquire_snapshot(requested) as snap:
+            if snap is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Snapshot not found or expired: {requested}",
+                )
+            with GraphStore(snap.db_file) as store:
+                yield store, snap.snapshot_id
+        return
+
+    if not requested:
+        active_id: str = request.app.state.active_snapshot_id
+        if active_id and active_id != LOCAL_SNAPSHOT_ID:
+            with cache.acquire_snapshot(active_id) as snap:
+                if snap is not None:
+                    with GraphStore(snap.db_file) as store:
+                        yield store, snap.snapshot_id
+                    return
+            request.app.state.active_snapshot_id = LOCAL_SNAPSHOT_ID
+
+    with _open_store(request) as store:
+        yield store, LOCAL_SNAPSHOT_ID
 
 
 def _normalize_subdir(subdir: str) -> str:
@@ -331,7 +409,7 @@ def _index_github_target(
     resolved_ref: str | None = None,
     commit_sha: str | None = None,
     pr_info: PullRequestInfo | None = None,
-) -> tuple[RepoMeta, int, int, bool]:
+) -> tuple[RepoMeta, int, int, bool, str]:
     app_settings: Settings = request.app.state.settings
     cache: SnapshotCache = request.app.state.snapshot_cache
     db_lock: threading.Lock = request.app.state.db_lock
@@ -341,17 +419,26 @@ def _index_github_target(
         if commit_sha is None or resolved_ref is None:
             resolved_ref, commit_sha, pr_info = fetcher.resolve_snapshot_metadata(target)
 
-        with db_lock:
-            hit = cache.hydrate_if_cached(
-                owner=target.owner,
-                repo=target.repo,
-                commit_sha=commit_sha,
-                subdir=target.subdir,
-                dest_db_path=request.app.state.db_path,
-            )
+        hit = cache.get_cached_snapshot(
+            owner=target.owner,
+            repo=target.repo,
+            commit_sha=commit_sha,
+            subdir=target.subdir,
+        )
         if hit is not None:
-            meta, node_count, edge_count = hit
-            return meta, node_count, edge_count, True
+            snap, meta, node_count, edge_count = hit
+            request.app.state.active_snapshot_id = snap.snapshot_id
+            return meta, node_count, edge_count, True, snap.snapshot_id
+
+        enforce_rate_limit(
+            request,
+            bucket="index",
+            limit=app_settings.rate_limit_index_per_10m,
+            detail=(
+                "Rate limit exceeded for indexing new GitHub repositories. "
+                "Please wait and try again, or load a cached snapshot."
+            ),
+        )
 
         with fetcher.checkout_archive(
             target,
@@ -364,18 +451,27 @@ def _index_github_target(
                 max_files=app_settings.max_py_files,
                 timeout_seconds=app_settings.parse_timeout_seconds,
             )
-            with db_lock:
-                with _open_store(request) as store:
+            with tempfile.TemporaryDirectory(prefix="repograph_idx_") as tmp_dir:
+                temp_db_path = Path(tmp_dir) / "snapshot.db"
+                with GraphStore(temp_db_path) as store:
                     store.save_graph(checkout.meta, result)
                     node_count, edge_count = store.counts()
-                cache.store_snapshot(
+                stored = cache.store_snapshot(
                     owner=target.owner,
                     repo=target.repo,
                     commit_sha=commit_sha,
                     subdir=target.subdir,
-                    source_db_path=request.app.state.db_path,
+                    source_db_path=temp_db_path,
                 )
-            return checkout.meta, node_count, edge_count, False
+            if stored is not None:
+                request.app.state.active_snapshot_id = stored.snapshot_id
+                return checkout.meta, node_count, edge_count, False, stored.snapshot_id
+
+            with db_lock, _open_store(request) as store:
+                store.save_graph(checkout.meta, result)
+                node_count, edge_count = store.counts()
+            request.app.state.active_snapshot_id = LOCAL_SNAPSHOT_ID
+            return checkout.meta, node_count, edge_count, False, LOCAL_SNAPSHOT_ID
     except GitHubFetchError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -385,6 +481,7 @@ def create_app(
     settings: Settings | None = None,
     github_client: httpx.Client | None = None,
     llm_client: httpx.Client | None = None,
+    rate_limiter: SlidingWindowRateLimiter | None = None,
 ) -> FastAPI:
     """Create and configure the RepoGraph FastAPI application."""
     resolved_settings = settings or get_settings()
@@ -398,8 +495,12 @@ def create_app(
     application.state.settings = resolved_settings
     application.state.db_path = resolved_db
     application.state.db_lock = threading.Lock()
+    application.state.active_snapshot_id = LOCAL_SNAPSHOT_ID
     application.state.github_client = github_client
     application.state.llm_client = llm_client
+    application.state.rate_limiter = rate_limiter or SlidingWindowRateLimiter(
+        window_seconds=resolved_settings.rate_limit_window_seconds
+    )
     application.state.snapshot_cache = SnapshotCache(
         resolved_settings.cache_dir,
         ttl_seconds=resolved_settings.cache_ttl_seconds,
@@ -423,13 +524,69 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @application.get("/api/healthz", response_model=HealthzResponse)
+    def api_healthz(request: Request) -> HealthzResponse:
+        cache: SnapshotCache = request.app.state.snapshot_cache
+        return HealthzResponse(
+            status="ok",
+            public_mode=bool(request.app.state.settings.public_mode),
+            cached_snapshots=cache.count_fresh(),
+        )
+
+    @application.get("/api/showcase", response_model=ShowcaseResponse)
+    def api_showcase(request: Request) -> ShowcaseResponse:
+        app_settings: Settings = request.app.state.settings
+        cache: SnapshotCache = request.app.state.snapshot_cache
+        items: list[ShowcaseRepoItem] = []
+        for repo_cfg in app_settings.showcase_repos:
+            latest = cache.find_latest_for_repo(repo_cfg.owner, repo_cfg.repo)
+            if latest is not None:
+                node_count = 0
+                edge_count = 0
+                with cache.acquire_snapshot(latest.snapshot_id) as pinned:
+                    if pinned is not None:
+                        with GraphStore(pinned.db_file) as store:
+                            node_count, edge_count = store.counts()
+                items.append(
+                    ShowcaseRepoItem(
+                        owner=repo_cfg.owner,
+                        repo=repo_cfg.repo,
+                        full_name=repo_cfg.full_name,
+                        label=repo_cfg.label or repo_cfg.repo,
+                        language=repo_cfg.language,
+                        warm=True,
+                        snapshot_id=latest.snapshot_id,
+                        node_count=node_count,
+                        edge_count=edge_count,
+                    )
+                )
+            else:
+                items.append(
+                    ShowcaseRepoItem(
+                        owner=repo_cfg.owner,
+                        repo=repo_cfg.repo,
+                        full_name=repo_cfg.full_name,
+                        label=repo_cfg.label or repo_cfg.repo,
+                        language=repo_cfg.language,
+                        warm=False,
+                    )
+                )
+        return ShowcaseResponse(
+            public_mode=bool(app_settings.public_mode),
+            repos=items,
+        )
+
     @application.get("/api/status", response_model=StatusResponse)
-    def api_status(request: Request) -> StatusResponse:
-        with _open_store(request) as store:
+    def api_status(
+        request: Request,
+        snapshot_id: Annotated[str | None, Query()] = None,
+    ) -> StatusResponse:
+        with _open_snapshot_store(request, snapshot_id) as (store, resolved_id):
             meta = store.get_meta()
             node_count, edge_count = store.counts()
         return StatusResponse(
             public_mode=bool(request.app.state.settings.public_mode),
+            snapshot_id=resolved_id,
             repo_meta=meta,
             node_count=node_count,
             edge_count=edge_count,
@@ -441,8 +598,9 @@ def create_app(
         hide_tests: Annotated[bool, Query()] = False,
         subdir: Annotated[str, Query()] = "",
         cluster: Annotated[bool, Query()] = False,
+        snapshot_id: Annotated[str | None, Query()] = None,
     ) -> GraphResponse:
-        with _open_store(request) as store:
+        with _open_snapshot_store(request, snapshot_id) as (store, resolved_id):
             meta = store.get_meta()
             nodes = store.get_nodes(hide_tests=hide_tests)
 
@@ -464,6 +622,7 @@ def create_app(
         clusters = _build_folder_clusters(nodes) if cluster else []
 
         return GraphResponse(
+            snapshot_id=resolved_id,
             meta=meta,
             nodes=nodes,
             edges=edges,
@@ -471,8 +630,12 @@ def create_app(
         )
 
     @application.get("/api/edge/{edge_id}/proof", response_model=EdgeProofResponse)
-    def api_edge_proof(edge_id: int, request: Request) -> EdgeProofResponse:
-        with _open_store(request) as store:
+    def api_edge_proof(
+        edge_id: int,
+        request: Request,
+        snapshot_id: Annotated[str | None, Query()] = None,
+    ) -> EdgeProofResponse:
+        with _open_snapshot_store(request, snapshot_id) as (store, _resolved_id):
             edge = store.get_edge(edge_id)
             if edge is None or edge.id is None:
                 raise HTTPException(status_code=404, detail=f"Edge not found: {edge_id}")
@@ -507,8 +670,9 @@ def create_app(
         symbol_id: str,
         request: Request,
         max_depth: Annotated[int, Query(ge=1, le=20)] = 5,
+        snapshot_id: Annotated[str | None, Query()] = None,
     ) -> ImpactResult:
-        with _open_store(request) as store:
+        with _open_snapshot_store(request, snapshot_id) as (store, _resolved_id):
             try:
                 return GraphAnalyzer(store).get_impact(symbol_id, max_depth=max_depth)
             except SymbolNotFoundError as exc:
@@ -519,16 +683,18 @@ def create_app(
         request: Request,
         source_id: Annotated[str, Query(alias="from", min_length=1)],
         target_id: Annotated[str, Query(alias="to", min_length=1)],
+        snapshot_id: Annotated[str | None, Query()] = None,
     ) -> PathTrace:
-        with _open_store(request) as store:
+        with _open_snapshot_store(request, snapshot_id) as (store, _resolved_id):
             return GraphAnalyzer(store).trace_path(source_id, target_id)
 
     @application.get("/api/health", response_model=HealthReport)
     def api_health(
         request: Request,
         complexity_threshold: Annotated[int, Query(ge=1, le=200)] = 10,
+        snapshot_id: Annotated[str | None, Query()] = None,
     ) -> HealthReport:
-        with _open_store(request) as store:
+        with _open_snapshot_store(request, snapshot_id) as (store, _resolved_id):
             return GraphAnalyzer(store).analyze_health(complexity_threshold=complexity_threshold)
 
     @application.post("/api/index", response_model=IndexResponse)
@@ -543,9 +709,12 @@ def create_app(
 
         gh_target = _resolve_index_target(raw_target, app_settings.public_mode)
         if gh_target is not None:
-            meta, node_count, edge_count, cached = _index_github_target(request, gh_target)
+            meta, node_count, edge_count, cached, snapshot_id = _index_github_target(
+                request, gh_target
+            )
             return IndexResponse(
                 status="ok",
+                snapshot_id=snapshot_id,
                 repo_meta=meta,
                 node_count=node_count,
                 edge_count=edge_count,
@@ -575,8 +744,10 @@ def create_app(
         with request.app.state.db_lock, _open_store(request) as store:
             store.save_graph(meta, result)
             node_count, edge_count = store.counts()
+        request.app.state.active_snapshot_id = LOCAL_SNAPSHOT_ID
         return IndexResponse(
             status="ok",
+            snapshot_id=LOCAL_SNAPSHOT_ID,
             repo_meta=meta,
             node_count=node_count,
             edge_count=edge_count,
@@ -618,14 +789,14 @@ def create_app(
         except GitHubFetchError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        _, _, _, cached = _index_github_target(
+        _, _, _, cached, snapshot_id = _index_github_target(
             request,
             target,
             resolved_ref=pr_info.head_ref,
             commit_sha=pr_info.head_sha,
             pr_info=pr_info,
         )
-        with _open_store(request) as store:
+        with _open_snapshot_store(request, snapshot_id) as (store, resolved_id):
             return analyze_pr_impact(
                 store,
                 owner=target.owner,
@@ -634,6 +805,7 @@ def create_app(
                 pr_files=pr_files,
                 cached=cached,
                 max_depth=payload.max_depth,
+                snapshot_id=resolved_id,
             )
 
     @application.delete("/api/cache/{owner}/{repo}", response_model=PurgeCacheResponse)
@@ -660,6 +832,13 @@ def create_app(
             raise HTTPException(status_code=400, detail="Question must not be empty.")
 
         app_settings: Settings = request.app.state.settings
+        enforce_rate_limit(
+            request,
+            bucket="ask",
+            limit=app_settings.rate_limit_ask_per_10m,
+            detail="Rate limit exceeded for Ask GraphRAG queries. Please wait and try again.",
+        )
+
         llm = LLMClient(app_settings, client=request.app.state.llm_client)
         byok_creds = (
             ByokCredentials(
@@ -676,7 +855,7 @@ def create_app(
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
         # Open SQLite strictly to retrieve context and citation snapshot; close before HTTP call.
-        with _open_store(request) as store:
+        with _open_snapshot_store(request, payload.snapshot_id) as (store, _resolved_id):
             node_count, _ = store.counts()
             if node_count == 0:
                 raise HTTPException(

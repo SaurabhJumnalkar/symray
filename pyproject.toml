@@ -5,9 +5,29 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "repograph"
 version = "0.1.0"
-description = "Fast, proof-backed codebase dependency graph and intelligence for Python repositories."
-readme = "GEMINI.md"
+description = "Deterministic multi-language codebase dependency graph, health X-Ray, and GraphRAG for Python, JS/TS, and Java."
+readme = "README.md"
+license = "MIT"
 requires-python = ">=3.12"
+keywords = [
+    "codebase",
+    "dependency-graph",
+    "static-analysis",
+    "tree-sitter",
+    "graphrag",
+    "blast-radius",
+    "mcp",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Framework :: FastAPI",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+]
 dependencies = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
@@ -22,6 +42,11 @@ dependencies = [
     "tree-sitter-java>=0.23.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/saurabhranjan/repograph"
+Repository = "https://github.com/saurabhranjan/repograph"
+Issues = "https://github.com/saurabhranjan/repograph/issues"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.3.0",
@@ -33,6 +58,9 @@ repograph = "repograph.cli:app"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+repograph = ["api/static/*"]
 
 [tool.ruff]
 target-version = "py312"
