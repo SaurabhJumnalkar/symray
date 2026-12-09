@@ -495,3 +495,54 @@ def test_llm_client_rejects_missing_api_key_in_local_openai_mode(tmp_path: Path)
     with pytest.raises(LLMError) as env_exc:
         client.resolve_target(byok=None)
     assert env_exc.value.status_code == 400
+
+
+def test_openai_list_wrapped_error_json_is_unwrapped(tmp_path: Path) -> None:
+    db_path = tmp_path / "gemini_err.db"
+    _seed_store(db_path, remote_snapshot=True)
+
+    settings = Settings(public_mode=True, db_path=db_path, cache_dir=tmp_path / "cache")
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400,
+            json=[
+                {
+                    "error": {
+                        "code": 400,
+                        "message": "API key not valid. Please pass a valid API key.",
+                        "status": "INVALID_ARGUMENT",
+                    }
+                }
+            ],
+        )
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+    llm = LLMClient(settings, client=mock_http)
+    with pytest.raises(LLMError) as exc_info:
+        llm.chat(
+            [{"role": "user", "content": "Hello"}],
+            byok=ByokCredentials(
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+                api_key="bad-key",
+                model="gemini-2.5-flash",
+            ),
+        )
+    assert exc_info.value.status_code == 503
+    assert "API key not valid. Please pass a valid API key." in str(exc_info.value)
+
+    app = create_app(db_path=db_path, settings=settings, llm_client=mock_http)
+    client = TestClient(app)
+    res = client.post(
+        "/api/ask",
+        json={
+            "question": "Summarize hub.py",
+            "byok": {
+                "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+                "api_key": "bad-key",
+                "model": "gemini-2.5-flash",
+            },
+        },
+    )
+    assert res.status_code == 503
+    assert "API key not valid" in res.json()["detail"]

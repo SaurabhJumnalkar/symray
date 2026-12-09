@@ -24,7 +24,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=6" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -240,6 +240,15 @@
       </div>
     </aside>
 
+    <div
+      id="left-resizer"
+      class="panel-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize symbol sidebar"
+      title="Drag to resize sidebar (double-click to reset)"
+    ></div>
+
     <!-- Center Spatial Canvas -->
     <section id="canvas-pane" class="canvas-pane" aria-label="Dependency graph canvas">
       <svg id="graph-svg" class="graph-svg" role="img" aria-label="Interactive dependency graph"></svg>
@@ -335,6 +344,15 @@
 
       <div id="status-toast" class="status-toast" role="status" aria-live="polite" hidden></div>
     </section>
+
+    <div
+      id="right-resizer"
+      class="panel-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize analysis drawer"
+      title="Drag to resize drawer (double-click to reset)"
+    ></div>
 
     <!-- Right Tabbed Drawer -->
     <aside id="right-drawer" class="drawer-right" aria-label="Analysis drawer">
@@ -573,14 +591,27 @@
 
         <!-- Tab 3: Ask GraphRAG -->
         <section id="panel-rag" class="drawer-panel rag-panel" role="tabpanel" aria-labelledby="tab-btn-rag" hidden>
-          <div id="rag-messages" class="rag-messages">
-            <div id="rag-handoff-card" class="surface-card">
-              <div class="section-head">
-                <p class="card-heading">Ask GraphRAG about this repository</p>
+          <div class="rag-status-header">
+            <div class="rag-status-row">
+              <div id="rag-status-pill" class="rag-status-pill mono" title="GraphRAG backend readiness">
+                <span id="rag-status-dot" class="rag-status-dot is-warn" aria-hidden="true"></span>
+                <span id="rag-status-text">Checking LLM...</span>
+              </div>
+              <div class="rag-status-actions">
+                <button id="rag-clear-chat-btn" class="ghost-btn btn-xs" type="button" disabled title="Clear conversation and subgraph highlights">
+                  Clear chat
+                </button>
                 <button type="button" class="info-badge" data-info-key="ask-graphrag" aria-label="About Ask GraphRAG">i</button>
               </div>
+            </div>
+            <p id="rag-setup-hint" class="rag-setup-hint" hidden></p>
+          </div>
+
+          <div id="rag-messages" class="rag-messages">
+            <div id="rag-handoff-card" class="surface-card rag-intro-card">
+              <p class="card-heading">Ask GraphRAG</p>
               <p class="card-copy">
-                Query architecture, call chains, and impact with deterministic subgraph grounding and clickable <code class="mono">file:line</code> citations.
+                Ask architecture questions grounded in bounded <span class="mono">k</span>-hop subgraphs and verified <code class="mono">file:line</code> citations.
               </p>
               <div id="rag-local-commands" class="handoff-commands" hidden>
                 <div class="cmd-row">
@@ -595,34 +626,92 @@
             </div>
 
             <details id="rag-byok-details" class="byok-drawer">
-              <summary class="byok-summary">Model endpoint settings (optional BYOK)</summary>
+              <summary class="byok-summary">
+                <span class="byok-summary-title">
+                  <span>Model endpoint settings (BYOK)</span>
+                  <span id="byok-saved-badge" class="byok-saved-badge mono" hidden>Active</span>
+                </span>
+                <svg class="byok-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </summary>
               <div class="byok-fields">
                 <label class="field-stack">
                   <span>Base URL</span>
-                  <input id="byok-base-url" class="text-input mono" type="url" placeholder="https://api.openai.com/v1" />
-                </label>
-                <label class="field-stack">
-                  <span>Model</span>
-                  <input id="byok-model" class="text-input mono" type="text" placeholder="gpt-4o-mini" />
+                  <input
+                    id="byok-base-url"
+                    name="repograph_byok_base_url"
+                    class="text-input mono"
+                    type="url"
+                    placeholder="API Base URL (https://...)"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-lpignore="true"
+                  />
                 </label>
                 <label class="field-stack">
                   <span>API key (browser localStorage only)</span>
-                  <input id="byok-api-key" class="text-input mono" type="password" placeholder="sk-..." autocomplete="off" />
+                  <input
+                    id="byok-api-key"
+                    name="repograph_byok_api_key"
+                    class="text-input mono"
+                    type="password"
+                    placeholder="API Key"
+                    autocomplete="new-password"
+                    data-lpignore="true"
+                  />
                 </label>
+                <label class="field-stack">
+                  <span>Model</span>
+                  <input
+                    id="byok-model"
+                    name="repograph_byok_model"
+                    class="text-input mono"
+                    type="text"
+                    placeholder="Model name"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-lpignore="true"
+                  />
+                </label>
+                <div class="byok-actions">
+                  <button id="byok-save-btn" class="primary-btn" type="button">Save</button>
+                  <button id="byok-clear-btn" class="ghost-btn btn-xs" type="button">Clear</button>
+                  <button id="byok-close-btn" class="ghost-btn btn-xs byok-close-btn" type="button">Close</button>
+                </div>
               </div>
             </details>
+
+            <div id="rag-starter-chips" class="rag-starter-chips" aria-label="Starter questions">
+              <button type="button" class="rag-starter-chip" data-rag-prompt="Summarize this repo's architecture">
+                Summarize this repo's architecture
+              </button>
+              <button type="button" class="rag-starter-chip" data-rag-prompt="Which files are the riskiest hubs or cycles?">
+                Which files are the riskiest hubs or cycles?
+              </button>
+              <button type="button" class="rag-starter-chip" data-rag-prompt="Explain the blast radius of the most complex symbol">
+                Explain the blast radius of the most complex symbol
+              </button>
+            </div>
           </div>
 
           <form id="rag-form" class="rag-composer">
+            <div id="rag-focus-pill" class="rag-focus-pill" hidden>
+              <button id="rag-focus-toggle" class="rag-focus-toggle mono" type="button" aria-pressed="true" title="Toggle focus symbol grounding">
+                <span class="rag-focus-label">Focus:</span>
+                <span id="rag-focus-id" class="rag-focus-id"></span>
+              </button>
+              <button id="rag-focus-clear" class="rag-focus-clear" type="button" aria-label="Exclude focus symbol" title="Exclude focus symbol">&times;</button>
+            </div>
             <textarea
               id="rag-input"
               class="rag-textarea"
               rows="2"
-              placeholder="Ask how a module works or what breaks if a function changes..."
+              placeholder="Ask how a module works or what breaks if a symbol changes..."
               aria-label="Ask a question about the repository"
             ></textarea>
             <div class="rag-composer-bar">
-              <span class="rag-hint">Enter to send</span>
+              <span class="rag-hint">Enter to send · Shift+Enter newline</span>
               <button id="rag-send-btn" class="primary-btn" type="submit">Ask</button>
             </div>
           </form>
@@ -634,6 +723,6 @@
   <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js?v=4"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

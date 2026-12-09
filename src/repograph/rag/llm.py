@@ -524,6 +524,9 @@ def _extract_error_detail(response: httpx.Response) -> str:
         text = response.text.strip()
         return text[:200] if text else "Request failed"
 
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        data = data[0]
+
     if isinstance(data, dict):
         err = data.get("error")
         if isinstance(err, dict) and isinstance(err.get("message"), str):

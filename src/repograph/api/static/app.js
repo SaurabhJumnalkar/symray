@@ -4,6 +4,15 @@
   "use strict";
 
   const THEME_STORAGE_KEY = "repograph_theme";
+  const BYOK_STORAGE_KEY = "repograph_byok";
+  const LEFT_WIDTH_STORAGE_KEY = "repograph_left_width";
+  const RIGHT_WIDTH_STORAGE_KEY = "repograph_right_width";
+  const DEFAULT_LEFT_WIDTH = 260;
+  const DEFAULT_RIGHT_WIDTH = 380;
+  const LEFT_WIDTH_MIN = 200;
+  const LEFT_WIDTH_MAX = 480;
+  const RIGHT_WIDTH_MIN = 280;
+  const RIGHT_WIDTH_MAX = 640;
   const WARMUP_TICKS = 120;
 
   const state = {
@@ -33,6 +42,13 @@
     prBlastNodeIds: new Set(),
     pathNodeIds: new Set(),
     pathEdgeIds: new Set(),
+    ragNodeIds: new Set(),
+    ragEdgeIds: new Set(),
+    activeRagSubgraphBtn: null,
+    ragStatus: null,
+    ragBusy: false,
+    ragFocusEnabled: true,
+    ragHistory: [],
     cycleFileSet: new Set(),
     pathFromId: "",
     pathToId: "",
@@ -57,8 +73,10 @@
     root: document.documentElement,
     themeToggle: document.getElementById("theme-toggle"),
     leftSidebar: document.getElementById("left-sidebar"),
+    leftResizer: document.getElementById("left-resizer"),
     toggleLeftSidebar: document.getElementById("toggle-left-sidebar"),
     rightDrawer: document.getElementById("right-drawer"),
+    rightResizer: document.getElementById("right-resizer"),
     toggleRightDrawer: document.getElementById("toggle-right-drawer"),
     tabButtons: Array.from(document.querySelectorAll(".drawer-tab[data-tab]")),
     tabPanels: {
@@ -136,8 +154,28 @@
     healthDeadBody: document.getElementById("health-dead-body"),
 
     ragLocalCommands: document.getElementById("rag-local-commands"),
+    cmdServeSnippet: document.getElementById("cmd-serve-snippet"),
+    cmdMcpSnippet: document.getElementById("cmd-mcp-snippet"),
+    ragStatusDot: document.getElementById("rag-status-dot"),
+    ragStatusText: document.getElementById("rag-status-text"),
+    ragSetupHint: document.getElementById("rag-setup-hint"),
+    ragClearChatBtn: document.getElementById("rag-clear-chat-btn"),
+    ragByokDetails: document.getElementById("rag-byok-details"),
+    byokSavedBadge: document.getElementById("byok-saved-badge"),
+    byokBaseUrl: document.getElementById("byok-base-url"),
+    byokApiKey: document.getElementById("byok-api-key"),
+    byokModel: document.getElementById("byok-model"),
+    byokSaveBtn: document.getElementById("byok-save-btn"),
+    byokClearBtn: document.getElementById("byok-clear-btn"),
+    byokCloseBtn: document.getElementById("byok-close-btn"),
+    ragStarterChips: Array.from(document.querySelectorAll(".rag-starter-chip[data-rag-prompt]")),
+    ragFocusPill: document.getElementById("rag-focus-pill"),
+    ragFocusToggle: document.getElementById("rag-focus-toggle"),
+    ragFocusId: document.getElementById("rag-focus-id"),
+    ragFocusClear: document.getElementById("rag-focus-clear"),
     ragForm: document.getElementById("rag-form"),
     ragInput: document.getElementById("rag-input"),
+    ragSendBtn: document.getElementById("rag-send-btn"),
     ragMessages: document.getElementById("rag-messages"),
     infoTooltip: document.getElementById("info-tooltip"),
   };
@@ -241,8 +279,8 @@
     },
     "ask-graphrag": {
       title: "Ask GraphRAG",
-      what: "Answers architecture questions grounded in bounded k-hop subgraphs and citations.",
-      how: "Type a question below or configure BYOK settings (activates in Phase 5).",
+      what: "Answers architecture questions grounded in bounded k-hop subgraphs and verified citations.",
+      how: "Click a starter chip or ask a question below, click verified citations to pan to symbols, or configure optional BYOK in localStorage.",
       example: "\"What breaks if normalize_token changes?\"",
     },
   };
@@ -362,16 +400,138 @@
      Shell Controls (Sidebars, Tabs, Popovers)
      ------------------------------------------------------------------------ */
 
+  function syncCanvasSize() {
+    if (!els.canvasPane || !state.svgSelection) return;
+    const rect = els.canvasPane.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      state.width = rect.width;
+      state.height = rect.height;
+      state.svgSelection.attr("width", rect.width).attr("height", rect.height);
+    }
+  }
+
+  function clampPanelWidth(side, rawWidth) {
+    const minW = side === "left" ? LEFT_WIDTH_MIN : RIGHT_WIDTH_MIN;
+    const maxW = side === "left" ? LEFT_WIDTH_MAX : RIGHT_WIDTH_MAX;
+    const otherEl = side === "left" ? els.rightDrawer : els.leftSidebar;
+    const otherWidth =
+      otherEl && !otherEl.classList.contains("is-collapsed")
+        ? otherEl.getBoundingClientRect().width
+        : 0;
+    const viewportCap = Math.max(minW, window.innerWidth - otherWidth - 260);
+    return Math.round(Math.max(minW, Math.min(maxW, viewportCap, rawWidth)));
+  }
+
+  function applyPanelWidth(side, width, persist = false) {
+    const cssVarName = side === "left" ? "--left-panel-width" : "--right-panel-width";
+    const storageKey = side === "left" ? LEFT_WIDTH_STORAGE_KEY : RIGHT_WIDTH_STORAGE_KEY;
+    if (width == null) {
+      els.root.style.removeProperty(cssVarName);
+      if (persist) {
+        try {
+          localStorage.removeItem(storageKey);
+        } catch (_err) {
+          // Ignore storage errors
+        }
+      }
+    } else {
+      const clamped = clampPanelWidth(side, width);
+      els.root.style.setProperty(cssVarName, `${clamped}px`);
+      if (persist) {
+        try {
+          localStorage.setItem(storageKey, String(clamped));
+        } catch (_err) {
+          // Ignore storage errors
+        }
+      }
+    }
+    window.requestAnimationFrame(syncCanvasSize);
+  }
+
+  function hydratePanelWidths() {
+    try {
+      const leftRaw = localStorage.getItem(LEFT_WIDTH_STORAGE_KEY);
+      if (leftRaw !== null) {
+        const parsed = Number.parseInt(leftRaw, 10);
+        if (Number.isFinite(parsed)) applyPanelWidth("left", parsed, false);
+      }
+      const rightRaw = localStorage.getItem(RIGHT_WIDTH_STORAGE_KEY);
+      if (rightRaw !== null) {
+        const parsed = Number.parseInt(rightRaw, 10);
+        if (Number.isFinite(parsed)) applyPanelWidth("right", parsed, false);
+      }
+    } catch (_err) {
+      // Ignore storage errors
+    }
+  }
+
+  function bindPanelResizer(handleEl, side) {
+    if (!handleEl) return;
+    const panelEl = side === "left" ? els.leftSidebar : els.rightDrawer;
+    if (!panelEl) return;
+
+    handleEl.addEventListener("dblclick", (event) => {
+      event.preventDefault();
+      const defaultW = side === "left" ? DEFAULT_LEFT_WIDTH : DEFAULT_RIGHT_WIDTH;
+      applyPanelWidth(side, null, true);
+      showToast(`Reset ${side} panel width (${defaultW}px).`);
+    });
+
+    handleEl.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || panelEl.classList.contains("is-collapsed")) return;
+      event.preventDefault();
+
+      const startX = event.clientX;
+      const startWidth = panelEl.getBoundingClientRect().width;
+      const pointerId = event.pointerId;
+      let latestWidth = startWidth;
+
+      document.body.classList.add("is-resizing");
+      handleEl.classList.add("is-dragging");
+      if (handleEl.setPointerCapture) {
+        try {
+          handleEl.setPointerCapture(pointerId);
+        } catch (_err) {
+          // Ignore pointer capture errors
+        }
+      }
+
+      const onMove = (moveEvt) => {
+        const delta = moveEvt.clientX - startX;
+        const candidate = side === "left" ? startWidth + delta : startWidth - delta;
+        latestWidth = clampPanelWidth(side, candidate);
+        applyPanelWidth(side, latestWidth, false);
+      };
+
+      const finish = () => {
+        document.body.classList.remove("is-resizing");
+        handleEl.classList.remove("is-dragging");
+        handleEl.removeEventListener("pointermove", onMove);
+        handleEl.removeEventListener("pointerup", finish);
+        handleEl.removeEventListener("pointercancel", finish);
+        applyPanelWidth(side, latestWidth, true);
+      };
+
+      handleEl.addEventListener("pointermove", onMove);
+      handleEl.addEventListener("pointerup", finish);
+      handleEl.addEventListener("pointercancel", finish);
+    });
+  }
+
   function setLeftSidebarOpen(isOpen) {
     if (!els.leftSidebar || !els.toggleLeftSidebar) return;
     els.leftSidebar.classList.toggle("is-collapsed", !isOpen);
     els.toggleLeftSidebar.setAttribute("aria-expanded", String(isOpen));
+    if (els.leftResizer) els.leftResizer.classList.toggle("is-hidden", !isOpen);
+    window.setTimeout(syncCanvasSize, 160);
   }
 
   function setRightDrawerOpen(isOpen) {
     if (!els.rightDrawer || !els.toggleRightDrawer) return;
     els.rightDrawer.classList.toggle("is-collapsed", !isOpen);
     els.toggleRightDrawer.setAttribute("aria-expanded", String(isOpen));
+    if (els.rightResizer) els.rightResizer.classList.toggle("is-hidden", !isOpen);
+    window.setTimeout(syncCanvasSize, 160);
   }
 
   function activateDrawerTab(tabName, syncUrl = true) {
@@ -391,6 +551,9 @@
       panel.hidden = !active;
     });
 
+    if (resolved === "rag") {
+      loadRagStatus();
+    }
     if (syncUrl) updateUrlState();
   }
 
@@ -606,6 +769,11 @@
     if (els.purgeCacheWrap) els.purgeCacheWrap.hidden = !showPurge;
     if (els.purgeCacheBtn) els.purgeCacheBtn.disabled = !ghOwnerRepo;
     if (els.ragLocalCommands) els.ragLocalCommands.hidden = !state.publicMode;
+    if (els.cmdServeSnippet) {
+      els.cmdServeSnippet.textContent = ghOwnerRepo
+        ? `uvx repograph serve --github ${ghOwnerRepo.owner}/${ghOwnerRepo.repo}`
+        : "uvx repograph serve";
+    }
   }
 
   async function loadGraph() {
@@ -1026,6 +1194,7 @@
     buildArrowMarker(defs, "arrow-default", "var(--edge-resting)");
     buildArrowMarker(defs, "arrow-blast", "var(--color-blast)");
     buildArrowMarker(defs, "arrow-path", "var(--color-path)");
+    buildArrowMarker(defs, "arrow-rag", "var(--accent)");
     buildArrowMarker(defs, "arrow-dim", "var(--border)");
 
     const viewport = svg.append("g").attr("class", "graph-viewport");
@@ -1499,6 +1668,7 @@
     const hasPath = state.pathNodeIds.size > 0;
     const hasCycle = state.cycleFileSet.size > 0;
     const hasSelection = Boolean(state.selectedNodeId);
+    const hasRag = state.ragNodeIds.size > 0;
     const q = state.searchQuery.trim().toLowerCase();
     const hasSearch = q.length > 0 && !hasPath && !hasCycle && !hasSelection;
     const hasPrFocus =
@@ -1507,7 +1677,7 @@
       !hasSelection &&
       !hasSearch &&
       (state.prChangedNodeIds.size > 0 || state.prBlastNodeIds.size > 0);
-    const hasActiveFocus = hasPath || hasCycle || hasSelection || hasSearch || hasPrFocus;
+    const hasActiveFocus = hasPath || hasCycle || hasSelection || hasSearch || hasPrFocus || hasRag;
 
     const directNeighborIds = new Set();
     if (hasSelection) {
@@ -1530,6 +1700,7 @@
         (hasCycle && !d.isCluster && state.cycleFileSet.has(d.file_path));
       const isDirectNeighbor = !d.isCluster && hasSelection && directNeighborIds.has(d.id);
       const isPath = !d.isCluster && state.pathNodeIds.has(d.id);
+      const isRag = !d.isCluster && state.ragNodeIds.has(d.id);
       const isSearchMatch =
         hasSearch &&
         (String(d.name || "").toLowerCase().includes(q) ||
@@ -1537,11 +1708,12 @@
           String(d.id || "").toLowerCase().includes(q));
 
       const highlighted =
-        isSelected || isPrChanged || isBlast || isDirectNeighbor || isPath || isSearchMatch;
+        isSelected || isPrChanged || isBlast || isDirectNeighbor || isPath || isSearchMatch || isRag;
       el.classed("is-selected", isSelected)
         .classed("is-pr-changed", isPrChanged)
         .classed("is-blast", isBlast && !isSelected && !isPrChanged)
         .classed("is-path", isPath)
+        .classed("is-rag", isRag && !isSelected && !isPath && !isBlast && !isPrChanged)
         .classed("is-dimmed", hasActiveFocus && !highlighted);
     });
 
@@ -1571,21 +1743,25 @@
             ((state.prChangedNodeIds.has(srcId) || state.prBlastNodeIds.has(srcId)) &&
               (state.prChangedNodeIds.has(tgtId) || state.prBlastNodeIds.has(tgtId)))));
 
+      const isRagEdge = !d.isClusterEdge && state.ragEdgeIds.has(d.id);
       const isDirectEdge =
         !d.isClusterEdge &&
         hasSelection &&
         (srcId === state.selectedNodeId || tgtId === state.selectedNodeId);
 
-      const highlighted = isPathEdge || isCycleEdge || isBlastEdge || isDirectEdge;
+      const highlighted = isPathEdge || isCycleEdge || isBlastEdge || isDirectEdge || isRagEdge;
       el.classed("is-path", isPathEdge)
         .classed("is-blast", (isCycleEdge || isBlastEdge) && !isPathEdge)
-        .classed("is-connected", isDirectEdge && !isBlastEdge && !isPathEdge)
+        .classed("is-rag", isRagEdge && !isPathEdge && !isCycleEdge && !isBlastEdge)
+        .classed("is-connected", isDirectEdge && !isBlastEdge && !isPathEdge && !isRagEdge)
         .classed("is-dimmed", hasActiveFocus && !highlighted);
 
       if (isPathEdge) {
         el.attr("marker-end", "url(#arrow-path)");
       } else if (isCycleEdge || isBlastEdge) {
         el.attr("marker-end", "url(#arrow-blast)");
+      } else if (isRagEdge) {
+        el.attr("marker-end", "url(#arrow-rag)");
       } else if (hasActiveFocus && !highlighted) {
         el.attr("marker-end", "url(#arrow-dim)");
       } else {
@@ -1676,6 +1852,7 @@
     const { panTo = false, switchToInspector = true, keepPath = false } = options;
 
     state.selectedNodeId = symbolId;
+    state.ragFocusEnabled = true;
     state.cycleFileSet.clear();
     if (!keepPath) {
       state.pathNodeIds.clear();
@@ -1695,6 +1872,7 @@
     }
 
     renderSymbolCard(node);
+    syncRagFocusPill();
     syncTreeSelectionHighlight();
     applyGraphHighlights();
     updateUrlState();
@@ -1957,18 +2135,34 @@
     updateUrlState();
   }
 
+  function clearRagHighlights(updateHighlights = true) {
+    state.ragNodeIds.clear();
+    state.ragEdgeIds.clear();
+    if (state.activeRagSubgraphBtn) {
+      const count = state.activeRagSubgraphBtn.dataset.nodeCount || "0";
+      state.activeRagSubgraphBtn.classList.remove("is-active");
+      state.activeRagSubgraphBtn.setAttribute("aria-pressed", "false");
+      state.activeRagSubgraphBtn.textContent = `Highlight subgraph (${count} nodes)`;
+      state.activeRagSubgraphBtn = null;
+    }
+    if (updateHighlights) applyGraphHighlights();
+  }
+
   function clearSelection(shouldFit = false) {
     if (state.impactAbort) state.impactAbort.abort();
 
     state.selectedNodeId = null;
+    state.ragFocusEnabled = true;
     state.impactNodeIds.clear();
     state.pathNodeIds.clear();
     state.pathEdgeIds.clear();
     state.cycleFileSet.clear();
     state.pathFromId = "";
     state.pathToId = "";
+    clearRagHighlights(false);
 
     closeProofPopover();
+    syncRagFocusPill();
     if (els.pathFromSelect) els.pathFromSelect.value = "";
     if (els.pathToSelect) els.pathToSelect.value = "";
     if (els.pathResult) els.pathResult.hidden = true;
@@ -1985,6 +2179,368 @@
     applyGraphHighlights();
     updateUrlState();
     if (shouldFit) fitView(true);
+  }
+
+  /* ------------------------------------------------------------------------
+     Ask GraphRAG Tab (Status, BYOK localStorage, Citations & Subgraph Focus)
+     ------------------------------------------------------------------------ */
+
+  function readSavedByok() {
+    try {
+      const raw = localStorage.getItem(BYOK_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      return {
+        base_url: String(parsed.base_url || "").trim(),
+        api_key: String(parsed.api_key || "").trim(),
+        model: String(parsed.model || "").trim(),
+      };
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function hydrateByokInputs() {
+    const saved = readSavedByok();
+    if (els.byokBaseUrl) els.byokBaseUrl.value = saved?.base_url || "";
+    if (els.byokApiKey) els.byokApiKey.value = saved?.api_key || "";
+    if (els.byokModel) els.byokModel.value = saved?.model || "";
+    syncByokBadge();
+  }
+
+  function getActiveByokPayload() {
+    const baseUrl = (els.byokBaseUrl?.value || "").trim();
+    const apiKey = (els.byokApiKey?.value || "").trim();
+    const model = (els.byokModel?.value || "").trim();
+    if (!baseUrl || !apiKey) return null;
+    return { base_url: baseUrl, api_key: apiKey, model };
+  }
+
+  function syncByokBadge() {
+    const saved = readSavedByok();
+    const active = Boolean(saved && saved.base_url && saved.api_key);
+    if (els.byokSavedBadge) els.byokSavedBadge.hidden = !active;
+  }
+
+  function saveByokSettings() {
+    const baseUrl = (els.byokBaseUrl?.value || "").trim();
+    const apiKey = (els.byokApiKey?.value || "").trim();
+    const model = (els.byokModel?.value || "").trim();
+    if (!baseUrl || !apiKey) {
+      showToast("Enter both Base URL and API key to save BYOK settings.", true);
+      return;
+    }
+    try {
+      localStorage.setItem(
+        BYOK_STORAGE_KEY,
+        JSON.stringify({ base_url: baseUrl, api_key: apiKey, model })
+      );
+      syncByokBadge();
+      renderRagStatus();
+      if (els.ragByokDetails) els.ragByokDetails.open = false;
+      showToast("Saved BYOK settings in browser localStorage.");
+    } catch (_err) {
+      showToast("Could not write BYOK settings to localStorage.", true);
+    }
+  }
+
+  function clearByokSettings() {
+    try {
+      localStorage.removeItem(BYOK_STORAGE_KEY);
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    if (els.byokBaseUrl) els.byokBaseUrl.value = "";
+    if (els.byokApiKey) els.byokApiKey.value = "";
+    if (els.byokModel) els.byokModel.value = "";
+    syncByokBadge();
+    renderRagStatus();
+    showToast("Cleared saved BYOK settings.");
+  }
+
+  function syncRagFocusPill() {
+    if (!els.ragFocusPill || !els.ragFocusId || !els.ragFocusToggle) return;
+    if (!state.selectedNodeId) {
+      els.ragFocusPill.hidden = true;
+      return;
+    }
+    els.ragFocusPill.hidden = false;
+    els.ragFocusId.textContent = state.selectedNodeId;
+    els.ragFocusId.title = state.selectedNodeId;
+    els.ragFocusPill.classList.toggle("is-excluded", !state.ragFocusEnabled);
+    els.ragFocusToggle.setAttribute("aria-pressed", String(state.ragFocusEnabled));
+    if (els.ragFocusClear) {
+      els.ragFocusClear.title = state.ragFocusEnabled
+        ? "Exclude focus symbol from question"
+        : "Include focus symbol in question";
+    }
+  }
+
+  function renderRagStatus() {
+    if (!els.ragStatusDot || !els.ragStatusText || !els.ragSetupHint) return;
+    const status = state.ragStatus;
+    if (!status) {
+      els.ragStatusDot.className = "rag-status-dot is-offline";
+      els.ragStatusText.textContent = "LLM status unavailable";
+      els.ragSetupHint.textContent = "Could not reach /api/rag/status.";
+      els.ragSetupHint.hidden = false;
+      return;
+    }
+
+    const byok = getActiveByokPayload();
+    const hasByok = Boolean(byok);
+    const detail = String(status.detail || "");
+    const lowerDetail = detail.toLowerCase();
+    const isOffline =
+      lowerDetail.includes("not reachable") ||
+      lowerDetail.includes("timed out") ||
+      lowerDetail.includes("returned http");
+
+    let dotClass = "is-warn";
+    let ready = Boolean(status.ready);
+    if (hasByok) {
+      dotClass = "is-ready";
+      ready = true;
+    } else if (status.ready) {
+      dotClass = "is-ready";
+    } else if (isOffline || (!status.public_mode && !status.configured)) {
+      dotClass = "is-offline";
+    }
+
+    const providerLabel = hasByok ? "byok" : status.provider || "llm";
+    const modelLabel = (hasByok && byok.model) || status.model || "default";
+    els.ragStatusDot.className = `rag-status-dot ${dotClass}`;
+    els.ragStatusText.textContent = `${providerLabel} · ${modelLabel}`;
+
+    if (ready || !detail) {
+      els.ragSetupHint.hidden = true;
+      els.ragSetupHint.textContent = "";
+    } else {
+      els.ragSetupHint.textContent = detail;
+      els.ragSetupHint.hidden = false;
+    }
+  }
+
+  async function loadRagStatus() {
+    try {
+      const res = await fetch("/api/rag/status", { headers: { Accept: "application/json" } });
+      if (!res.ok) {
+        state.ragStatus = null;
+        renderRagStatus();
+        return;
+      }
+      state.ragStatus = await res.json();
+      renderRagStatus();
+    } catch (_err) {
+      state.ragStatus = null;
+      renderRagStatus();
+    }
+  }
+
+  function syncRagClearButton() {
+    if (!els.ragClearChatBtn || !els.ragMessages) return;
+    const hasMessages = Boolean(els.ragMessages.querySelector(".rag-msg"));
+    els.ragClearChatBtn.disabled = state.ragBusy || !hasMessages;
+  }
+
+  function clearRagChat() {
+    if (state.ragBusy) return;
+    if (els.ragMessages) {
+      els.ragMessages.querySelectorAll(".rag-msg").forEach((node) => node.remove());
+      els.ragMessages.scrollTop = 0;
+    }
+    state.ragHistory = [];
+    clearRagHighlights(true);
+    syncRagClearButton();
+  }
+
+  function setRagBusy(busy) {
+    state.ragBusy = Boolean(busy);
+    if (els.ragInput) els.ragInput.disabled = state.ragBusy;
+    if (els.ragSendBtn) {
+      els.ragSendBtn.disabled = state.ragBusy;
+      els.ragSendBtn.textContent = state.ragBusy ? "Thinking..." : "Ask";
+    }
+    els.ragStarterChips.forEach((chip) => {
+      chip.disabled = state.ragBusy;
+    });
+    syncRagClearButton();
+  }
+
+  function appendRagError(message) {
+    if (!els.ragMessages) return;
+    const errCard = document.createElement("div");
+    errCard.className = "rag-msg rag-msg-error";
+    errCard.setAttribute("role", "alert");
+    errCard.textContent = message;
+    els.ragMessages.appendChild(errCard);
+    els.ragMessages.scrollTop = els.ragMessages.scrollHeight;
+    syncRagClearButton();
+  }
+
+  function toggleRagSubgraphHighlight(btn, nodeIds, edgeIds) {
+    const wasSame = state.activeRagSubgraphBtn === btn;
+    clearRagHighlights(false);
+    if (wasSame) {
+      applyGraphHighlights();
+      return;
+    }
+
+    state.ragNodeIds = new Set(nodeIds || []);
+    state.ragEdgeIds = new Set(edgeIds || []);
+    state.activeRagSubgraphBtn = btn;
+    btn.classList.add("is-active");
+    btn.setAttribute("aria-pressed", "true");
+    btn.textContent = "Clear subgraph highlight";
+
+    if (state.clusterMode) {
+      state.ragNodeIds.forEach((nid) => {
+        const node = state.nodesById.get(nid);
+        if (node) state.expandedFolders.add(folderOf(node.file_path));
+      });
+      rebuildAndRenderGraph(false);
+    } else {
+      applyGraphHighlights();
+    }
+
+    const firstNodeId = (nodeIds || []).find((id) => state.nodesById.has(id));
+    if (firstNodeId) panToNode(firstNodeId);
+  }
+
+  function appendRagAnswerCard(payload) {
+    if (!els.ragMessages) return;
+    const card = document.createElement("div");
+    card.className = "rag-msg rag-msg-assistant";
+
+    const body = document.createElement("div");
+    body.className = "rag-answer-body";
+    body.textContent = payload.answer || "";
+    card.appendChild(body);
+
+    const citations = Array.isArray(payload.citations) ? payload.citations : [];
+    if (citations.length > 0) {
+      const citWrap = document.createElement("div");
+      citWrap.className = "rag-citations";
+
+      citations.forEach((c) => {
+        if (c && c.verified === true && c.node_id) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "rag-citation-chip is-verified mono tabular";
+          btn.textContent =
+            c.file_path && c.line_no ? `${c.file_path}:${c.line_no}` : String(c.raw || c.node_id);
+          btn.title = `Pan to ${c.node_id}`;
+          btn.addEventListener("click", () => {
+            if (!state.nodesById.has(c.node_id)) {
+              showToast(`Symbol not visible in current filter: ${c.node_id}`, true);
+              return;
+            }
+            selectNode(c.node_id, { panTo: true, switchToInspector: false });
+          });
+          citWrap.appendChild(btn);
+        } else if (c) {
+          const badge = document.createElement("span");
+          badge.className = "rag-citation-chip is-unverified mono";
+          badge.textContent = `${String(c.raw || "citation")} · unverified`;
+          badge.title = "Citation could not be verified against the indexed graph";
+          citWrap.appendChild(badge);
+        }
+      });
+
+      card.appendChild(citWrap);
+    }
+
+    const footer = document.createElement("div");
+    footer.className = "rag-msg-footer";
+
+    const metaSpan = document.createElement("span");
+    metaSpan.className = "rag-msg-meta mono tabular";
+    metaSpan.textContent = `${payload.provider || "llm"} · ${payload.model || ""} · ${payload.latency_ms ?? 0}ms`;
+    footer.appendChild(metaSpan);
+
+    const sub = payload.subgraph || {};
+    const nodeIds = Array.isArray(sub.node_ids) ? sub.node_ids : [];
+    const edgeIds = Array.isArray(sub.edge_ids) ? sub.edge_ids : [];
+    if (nodeIds.length > 0) {
+      const subBtn = document.createElement("button");
+      subBtn.type = "button";
+      subBtn.className = "rag-subgraph-btn tabular";
+      subBtn.dataset.nodeCount = String(nodeIds.length);
+      subBtn.setAttribute("aria-pressed", "false");
+      subBtn.textContent = `Highlight subgraph (${nodeIds.length} nodes)`;
+      subBtn.addEventListener("click", () => {
+        toggleRagSubgraphHighlight(subBtn, nodeIds, edgeIds);
+      });
+      footer.appendChild(subBtn);
+    }
+
+    card.appendChild(footer);
+    els.ragMessages.appendChild(card);
+    els.ragMessages.scrollTop = els.ragMessages.scrollHeight;
+    syncRagClearButton();
+  }
+
+  async function submitRagQuestion(rawQuestion) {
+    const question = String(rawQuestion || "").trim();
+    if (!question || state.ragBusy || !els.ragMessages) return;
+
+    const userMsg = document.createElement("div");
+    userMsg.className = "rag-msg rag-msg-user";
+    userMsg.textContent = question;
+    els.ragMessages.appendChild(userMsg);
+
+    const loadingMsg = document.createElement("div");
+    loadingMsg.className = "rag-msg rag-msg-assistant rag-msg-loading";
+    const spinner = document.createElement("span");
+    spinner.className = "spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    const loadingText = document.createElement("span");
+    loadingText.textContent = "Retrieving subgraph context and querying model...";
+    loadingMsg.appendChild(spinner);
+    loadingMsg.appendChild(loadingText);
+    els.ragMessages.appendChild(loadingMsg);
+    els.ragMessages.scrollTop = els.ragMessages.scrollHeight;
+
+    if (els.ragInput) els.ragInput.value = "";
+    setRagBusy(true);
+
+    const reqBody = {
+      question,
+      max_hops: 2,
+      max_nodes: 30,
+    };
+    if (state.selectedNodeId && state.ragFocusEnabled) {
+      reqBody.focus_node_id = state.selectedNodeId;
+    }
+    const byok = getActiveByokPayload();
+    if (byok) {
+      reqBody.byok = byok;
+    }
+
+    try {
+      const res = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify(reqBody),
+      });
+      const payload = await res.json().catch(() => ({}));
+      loadingMsg.remove();
+
+      if (!res.ok) {
+        appendRagError(payload.detail || `Ask GraphRAG failed (${res.status}).`);
+        return;
+      }
+
+      state.ragHistory.push({ question, answer: payload.answer || "" });
+      appendRagAnswerCard(payload);
+    } catch (err) {
+      loadingMsg.remove();
+      appendRagError(err.message || "Network error contacting /api/ask.");
+    } finally {
+      setRagBusy(false);
+      if (els.ragInput) els.ragInput.focus();
+    }
   }
 
   /* ------------------------------------------------------------------------
@@ -2164,11 +2720,13 @@
     const colorFile = cssVar("--node-file", "#4F46E5");
     const colorBlast = cssVar("--color-blast", "#E11D48");
     const colorPath = cssVar("--color-path", "#7C3AED");
+    const colorAccent = cssVar("--accent", "#4F46E5");
 
     const markerColorMap = {
       "arrow-default": edgeResting,
       "arrow-blast": colorBlast,
       "arrow-path": colorPath,
+      "arrow-rag": colorAccent,
       "arrow-dim": borderMuted,
     };
 
@@ -2196,11 +2754,15 @@
     clone.querySelectorAll(".graph-edge").forEach((edgeEl) => {
       const isPath = edgeEl.classList.contains("is-path");
       const isBlast = edgeEl.classList.contains("is-blast");
+      const isRag = edgeEl.classList.contains("is-rag");
       const isDim = edgeEl.classList.contains("is-dimmed");
       edgeEl.setAttribute("fill", "none");
-      edgeEl.setAttribute("stroke", isPath ? colorPath : isBlast ? colorBlast : edgeResting);
-      edgeEl.setAttribute("stroke-width", isPath ? "2.5" : isBlast ? "2" : "1.5");
-      if (edgeEl.getAttribute("data-kind") === "imports" && !isPath && !isBlast) {
+      edgeEl.setAttribute(
+        "stroke",
+        isPath ? colorPath : isBlast ? colorBlast : isRag ? colorAccent : edgeResting
+      );
+      edgeEl.setAttribute("stroke-width", isPath ? "2.5" : isBlast || isRag ? "2" : "1.5");
+      if (edgeEl.getAttribute("data-kind") === "imports" && !isPath && !isBlast && !isRag) {
         edgeEl.setAttribute("stroke-dasharray", "4 3");
       }
       if (isDim) {
@@ -2217,11 +2779,23 @@
       const isSelected = nodeEl.classList.contains("is-selected");
       const isBlast = nodeEl.classList.contains("is-blast");
       const isPath = nodeEl.classList.contains("is-path");
+      const isRag = nodeEl.classList.contains("is-rag");
 
       nodeEl.querySelectorAll("circle").forEach((circle) => {
-        const stroke = isPath ? colorPath : isBlast ? colorBlast : isSelected ? textPrimary : canvasBg;
+        const stroke = isPath
+          ? colorPath
+          : isBlast
+            ? colorBlast
+            : isRag
+              ? colorAccent
+              : isSelected
+                ? textPrimary
+                : canvasBg;
         circle.setAttribute("stroke", stroke);
-        circle.setAttribute("stroke-width", isSelected || isBlast || isPath ? "2.5" : "1.75");
+        circle.setAttribute(
+          "stroke-width",
+          isSelected || isBlast || isPath || isRag ? "2.5" : "1.75"
+        );
       });
       nodeEl.querySelectorAll("rect").forEach((rect) => {
         rect.setAttribute("fill", surfaceBg);
@@ -2514,6 +3088,68 @@
       els.clearPrImpactBtn.addEventListener("click", () => clearPrImpact(true));
     }
 
+    hydratePanelWidths();
+    bindPanelResizer(els.leftResizer, "left");
+    bindPanelResizer(els.rightResizer, "right");
+
+    hydrateByokInputs();
+    syncRagClearButton();
+
+    if (els.ragClearChatBtn) {
+      els.ragClearChatBtn.addEventListener("click", clearRagChat);
+    }
+
+    if (els.byokSaveBtn) {
+      els.byokSaveBtn.addEventListener("click", saveByokSettings);
+    }
+    if (els.byokClearBtn) {
+      els.byokClearBtn.addEventListener("click", clearByokSettings);
+    }
+    if (els.byokCloseBtn) {
+      els.byokCloseBtn.addEventListener("click", () => {
+        if (els.ragByokDetails) els.ragByokDetails.open = false;
+      });
+    }
+
+    document.querySelectorAll("[data-copy-target]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const targetId = btn.dataset.copyTarget;
+        const targetEl = targetId ? document.getElementById(targetId) : null;
+        const text = (targetEl?.textContent || "").trim();
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          showToast("Copied command to clipboard.");
+        } catch (_err) {
+          showToast("Could not copy command.", true);
+        }
+      });
+    });
+
+    els.ragStarterChips.forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const promptText = chip.dataset.ragPrompt || chip.textContent || "";
+        if (els.ragInput) els.ragInput.value = promptText.trim();
+        submitRagQuestion(promptText);
+      });
+    });
+
+    if (els.ragFocusToggle) {
+      els.ragFocusToggle.addEventListener("click", () => {
+        if (!state.selectedNodeId) return;
+        state.ragFocusEnabled = !state.ragFocusEnabled;
+        syncRagFocusPill();
+      });
+    }
+
+    if (els.ragFocusClear) {
+      els.ragFocusClear.addEventListener("click", () => {
+        if (!state.selectedNodeId) return;
+        state.ragFocusEnabled = !state.ragFocusEnabled;
+        syncRagFocusPill();
+      });
+    }
+
     if (els.ragInput && els.ragForm) {
       els.ragInput.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && !event.shiftKey) {
@@ -2526,21 +3162,7 @@
     if (els.ragForm) {
       els.ragForm.addEventListener("submit", (event) => {
         event.preventDefault();
-        const q = (els.ragInput?.value || "").trim();
-        if (!q || !els.ragMessages) return;
-
-        const userMsg = document.createElement("div");
-        userMsg.className = "rag-msg rag-msg-user";
-        userMsg.textContent = q;
-        els.ragMessages.appendChild(userMsg);
-
-        const botMsg = document.createElement("div");
-        botMsg.className = "rag-msg rag-msg-assistant";
-        botMsg.textContent = "Ask GraphRAG Q&A with file:line citations will be enabled in Phase 5.";
-        els.ragMessages.appendChild(botMsg);
-
-        els.ragInput.value = "";
-        els.ragMessages.scrollTop = els.ragMessages.scrollHeight;
+        submitRagQuestion(els.ragInput?.value || "");
       });
     }
 
@@ -2610,10 +3232,10 @@
       const swap = parseUrlSwapLocation();
       if (swap) {
         if (els.repoInput) els.repoInput.value = swap.url;
-        await loadStatus();
+        await Promise.all([loadStatus(), loadRagStatus()]);
         await runIndexOrPr(swap.url, { preserveQuery: true });
       } else {
-        await Promise.all([loadStatus(), loadGraph(), loadHealth()]);
+        await Promise.all([loadStatus(), loadGraph(), loadHealth(), loadRagStatus()]);
       }
 
       if (initial.node && state.nodesById.has(initial.node)) {
