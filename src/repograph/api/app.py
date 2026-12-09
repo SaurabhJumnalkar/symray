@@ -57,6 +57,7 @@ from repograph.rag import (
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
+FAVICON_SVG = STATIC_DIR / "favicon.svg"
 RESERVED_URL_PREFIXES = frozenset(
     {"api", "static", "docs", "redoc", "openapi.json", "favicon.ico"}
 )
@@ -527,6 +528,10 @@ def create_app(
             media_type="text/html",
             headers={"Cache-Control": "no-store"},
         )
+
+    @application.get("/favicon.ico", include_in_schema=False)
+    def serve_favicon() -> FileResponse:
+        return FileResponse(FAVICON_SVG, media_type="image/svg+xml")
 
     @application.get("/api/healthz", response_model=HealthzResponse)
     def api_healthz(request: Request) -> HealthzResponse:

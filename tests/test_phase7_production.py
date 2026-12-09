@@ -771,3 +771,37 @@ def test_snapshot_cache_seed_dir_hydration_and_non_overwrite(
         assert still_here is not None
     with existing.acquire_snapshot(other_seed.snapshot_id) as should_not_overwrite:
         assert should_not_overwrite is None
+
+
+def test_favicon_and_open_graph_social_assets(tmp_path: Path) -> None:
+    import struct
+
+    settings = Settings(
+        public_mode=True,
+        db_path=tmp_path / "og.db",
+        cache_dir=tmp_path / "og_cache",
+    )
+    app = create_app(db_path=settings.db_path, settings=settings)
+    client = TestClient(app)
+
+    fav_static = client.get("/static/favicon.svg")
+    assert fav_static.status_code == 200
+    assert "image/svg+xml" in fav_static.headers["content-type"]
+    assert "<svg" in fav_static.text
+
+    fav_ico = client.get("/favicon.ico", follow_redirects=False)
+    assert fav_ico.status_code in {200, 302, 307, 308}
+
+    og_res = client.get("/static/og-image.png")
+    assert og_res.status_code == 200
+    assert "image/png" in og_res.headers["content-type"]
+    assert og_res.content[:8] == b"\x89PNG\r\n\x1a\n"
+    width, height = struct.unpack(">II", og_res.content[16:24])
+    assert (width, height) == (1200, 630)
+    assert len(og_res.content) < 250 * 1024
+
+    html = client.get("/").text
+    assert "/static/favicon.svg?v=1" in html
+    assert 'property="og:image"' in html
+    assert "https://repograph.up.railway.app/static/og-image.png" in html
+    assert 'name="twitter:card"' in html
