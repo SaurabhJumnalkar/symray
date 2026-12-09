@@ -15,26 +15,16 @@ from repograph.core.models import (
     ParseResult,
     SymbolNode,
 )
-from repograph.core.parser_base import BaseParser
-
-MAX_SNIPPET_LEN = 200
-
-IGNORED_DIRS = frozenset(
-    {
-        ".git",
-        ".venv",
-        "venv",
-        "env",
-        "__pycache__",
-        "node_modules",
-        "dist",
-        "build",
-        ".pytest_cache",
-        ".ruff_cache",
-        ".mypy_cache",
-        ".agents",
-    }
+from repograph.core.parser_base import (
+    IGNORED_DIRS,
+    BaseParser,
+    trim_snippet,
 )
+from repograph.core.parser_base import (
+    MAX_SNIPPET_LEN as MAX_SNIPPET_LEN,
+)
+
+_trim_snippet = trim_snippet
 
 ROUTE_DECORATOR_ATTRS = frozenset(
     {
@@ -54,16 +44,6 @@ ROUTE_DECORATOR_ATTRS = frozenset(
 )
 
 CLI_DECORATOR_ATTRS = frozenset({"command", "callback", "group"})
-
-
-def _trim_snippet(lines: list[str], lineno: int) -> str:
-    """Return a single-line source snippet at `lineno` capped at 200 characters."""
-    if lineno < 1 or lineno > len(lines):
-        return ""
-    raw = lines[lineno - 1].strip()
-    if len(raw) > MAX_SNIPPET_LEN:
-        return raw[: MAX_SNIPPET_LEN - 3] + "..."
-    return raw
 
 
 def _is_test_path(rel_posix: str) -> bool:
@@ -167,6 +147,7 @@ class _ParsedFile:
 class PythonAstParser(BaseParser):
     """Deterministic Python AST parser extracting nodes, complexity, and proof-backed edges."""
 
+    language: str = "python"
     extensions: tuple[str, ...] = (".py",)
 
     def parse_directory(self, root_path: Path, max_files: int = 1500) -> ParseResult:
@@ -176,6 +157,17 @@ class PythonAstParser(BaseParser):
             raise ValueError(f"Path is not a directory: {root_path}")
 
         py_files = self._collect_python_files(root, max_files=max_files)
+        return self.parse_files(root, py_files)
+
+    def parse_files(self, root_path: Path, rel_paths: list[str]) -> ParseResult:
+        """Parse an explicit list of normalized Python file paths under `root_path`."""
+        root = root_path.resolve()
+        py_files = sorted(
+            {p.replace("\\", "/").lstrip("./") for p in rel_paths if p.endswith(".py")}
+        )
+        if not py_files:
+            return ParseResult()
+
         module_index = self._build_module_index(py_files)
 
         parsed_files: list[_ParsedFile] = []

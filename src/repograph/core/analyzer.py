@@ -286,6 +286,7 @@ class GraphAnalyzer:
     def _find_dead_code(self) -> list[SymbolNode]:
         incoming_non_self: set[str] = set()
         class_methods: dict[str, list[str]] = defaultdict(list)
+        method_parent_class: dict[str, str] = {}
 
         for edge in self.edges:
             if edge.kind == EdgeKind.CONTAINS:
@@ -293,11 +294,18 @@ class GraphAnalyzer:
                 tgt = self.nodes_by_id.get(edge.target_id)
                 if src and tgt and src.kind == NodeKind.CLASS and tgt.kind == NodeKind.FUNCTION:
                     class_methods[src.id].append(tgt.id)
+                    method_parent_class[tgt.id] = src.id
             elif (
                 edge.kind in {EdgeKind.IMPORTS, EdgeKind.CALLS}
                 and edge.source_id != edge.target_id
             ):
                 incoming_non_self.add(edge.target_id)
+
+        live_classes: set[str] = {
+            cid
+            for cid, methods in class_methods.items()
+            if cid in incoming_non_self or any(m_id in incoming_non_self for m_id in methods)
+        }
 
         dead: list[SymbolNode] = []
         for node in self.nodes:
@@ -309,9 +317,13 @@ class GraphAnalyzer:
                 continue
             if node.id in incoming_non_self:
                 continue
-            if node.kind == NodeKind.CLASS and any(
-                m_id in incoming_non_self for m_id in class_methods.get(node.id, ())
+            if (
+                node.language in {"javascript", "typescript"}
+                and node.name.endswith(".constructor")
+                and method_parent_class.get(node.id) in live_classes
             ):
+                continue
+            if node.kind == NodeKind.CLASS and node.id in live_classes:
                 continue
             dead.append(node)
 

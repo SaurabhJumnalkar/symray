@@ -1,0 +1,10 @@
+{
+  // JSONC comment in tsconfig.json
+  "compilerOptions": {
+    "baseUrl": ".",
+    /* Block comment before paths */
+    "paths": {
+      "@/*": ["src/*"],
+    },
+  },
+}

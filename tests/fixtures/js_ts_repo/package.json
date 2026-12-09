@@ -1,0 +1,7 @@
+{
+  "name": "js-ts-sample",
+  "version": "1.0.0",
+  "bin": {
+    "js-ts-sample": "src/cli.js"
+  }
+}

@@ -36,6 +36,7 @@ class SymbolNode(BaseModel):
     is_test: bool = False
     is_entrypoint: bool = False
     docstring: str = ""
+    language: str = "python"
 
 
 class DependencyEdge(BaseModel):

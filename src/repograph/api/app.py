@@ -27,7 +27,7 @@ from repograph.core.models import (
     RepoMeta,
     SymbolNode,
 )
-from repograph.core.python_parser import PythonAstParser
+from repograph.core.registry import ParserRegistry
 from repograph.core.store import GraphStore
 from repograph.github.cache import SnapshotCache
 from repograph.github.fetcher import GitHubFetcher, GitHubFetchError, PullRequestInfo
@@ -259,7 +259,7 @@ def _parse_directory_with_timeout(
     max_files: int,
     timeout_seconds: int,
 ):
-    parser = PythonAstParser()
+    parser = ParserRegistry()
     if timeout_seconds <= 0:
         return parser.parse_directory(scan_root, max_files=max_files)
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:

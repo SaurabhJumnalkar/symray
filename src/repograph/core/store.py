@@ -64,6 +64,7 @@ class GraphStore:
             ).fetchall()
         }
         if {"repo_meta", "nodes", "edges"}.issubset(existing):
+            self._migrate_schema()
             return
         with self.conn:
             self.conn.executescript(
@@ -83,7 +84,8 @@ class GraphStore:
                     complexity INT DEFAULT 1,
                     is_test INT DEFAULT 0,
                     is_entrypoint INT DEFAULT 0,
-                    docstring TEXT DEFAULT ''
+                    docstring TEXT DEFAULT '',
+                    language TEXT NOT NULL DEFAULT 'python'
                 );
 
                 CREATE TABLE IF NOT EXISTS edges (
@@ -98,10 +100,26 @@ class GraphStore:
 
                 CREATE INDEX IF NOT EXISTS idx_nodes_file_path ON nodes(file_path);
                 CREATE INDEX IF NOT EXISTS idx_nodes_kind ON nodes(kind);
+                CREATE INDEX IF NOT EXISTS idx_nodes_language ON nodes(language);
                 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source_id);
                 CREATE INDEX IF NOT EXISTS idx_edges_target ON edges(target_id);
                 """
             )
+
+    def _migrate_schema(self) -> None:
+        """Apply safe additive migrations for legacy SQLite databases."""
+        columns = {
+            str(row["name"])
+            for row in self.conn.execute("PRAGMA table_info(nodes);").fetchall()
+        }
+        if "language" not in columns:
+            with self.conn:
+                self.conn.execute(
+                    "ALTER TABLE nodes ADD COLUMN language TEXT NOT NULL DEFAULT 'python';"
+                )
+                self.conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_nodes_language ON nodes(language);"
+                )
 
     def save_graph(self, meta: RepoMeta, result: ParseResult) -> None:
         """Atomically replace stored repository metadata, nodes, and edges."""
@@ -130,6 +148,7 @@ class GraphStore:
                 int(node.is_test),
                 int(node.is_entrypoint),
                 node.docstring,
+                node.language or "python",
             )
             for node in deduped_nodes.values()
         ]
@@ -157,8 +176,8 @@ class GraphStore:
                 """
                 INSERT OR REPLACE INTO nodes(
                     id, kind, name, file_path, start_line, end_line,
-                    complexity, is_test, is_entrypoint, docstring
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    complexity, is_test, is_entrypoint, docstring, language
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 node_rows,
             )
@@ -265,6 +284,7 @@ class GraphStore:
             is_test=bool(row["is_test"]),
             is_entrypoint=bool(row["is_entrypoint"]),
             docstring=row["docstring"] or "",
+            language=row["language"] or "python",
         )
 
     @staticmethod
