@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import sqlite3
+import zipfile
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from repograph.api.app import create_app
@@ -13,6 +16,18 @@ from repograph.core.analyzer import GraphAnalyzer
 from repograph.core.models import RepoMeta
 from repograph.core.registry import ParserRegistry
 from repograph.core.store import GraphStore
+from repograph.github.fetcher import (
+    GitHubFetchError,
+    PullRequestFile,
+    PullRequestInfo,
+    safe_extract_zip,
+)
+from repograph.github.pr_impact import analyze_pr_impact
+from repograph.rag import (
+    GraphRetriever,
+    GraphVerificationSnapshot,
+    extract_and_verify_citations,
+)
 
 JS_TS_REPO = Path(__file__).parent / "fixtures" / "js_ts_repo"
 JAVA_REPO = Path(__file__).parent / "fixtures" / "java_repo"
@@ -160,3 +175,208 @@ def test_api_indexes_polyglot_repo_and_exposes_language_in_graph(tmp_path: Path)
     assert langs_by_id["backend/app.py::greet"] == "python"
     assert langs_by_id["frontend/api.ts::fetchStatus"] == "typescript"
     assert langs_by_id["worker/JobRunner.java::JobRunner"] == "java"
+
+    # Verify Phase 6B UI markers exist without breaking existing shell
+    html = client.get("/").text
+    assert 'id="lang-filter-group"' in html
+    js = client.get("/static/app.js").text
+    assert "formatLangBadge" in js
+    assert "isPolyglotGraph" in js
+    assert "symbol-card-badges" in js
+
+
+def test_safe_extract_zip_multilang_configs_and_security_guards(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "acme-poly-sha1/tsconfig.json",
+            '{"compilerOptions":{"paths":{"@/*":["src/*"]}}}',
+        )
+        zf.writestr("acme-poly-sha1/package.json", '{"name":"poly","bin":"src/cli.js"}')
+        zf.writestr("acme-poly-sha1/src/cli.js", "export function run() {}\n")
+        zf.writestr("acme-poly-sha1/src/app.ts", "import { run } from './cli';\nrun();\n")
+        zf.writestr("acme-poly-sha1/src/Main.java", "public class Main {}\n")
+        zf.writestr("acme-poly-sha1/node_modules/pkg/index.js", "module.exports = {};\n")
+        zf.writestr("acme-poly-sha1/assets/logo.png", b"\x89PNG\r\n\x1a\n")
+        zf.writestr("acme-poly-sha1/bin/tool.exe", b"MZ\x90\x00")
+        zf.writestr("acme-poly-sha1/out/Main.class", b"\xca\xfe\xba\xbe")
+
+    # Configs excluded from source file cap (`max_py_files=3` allows 3 sources + 2 configs)
+    dest = tmp_path / "extracted"
+    scan_root = safe_extract_zip(buf.getvalue(), dest, max_py_files=3)
+    assert (scan_root / "tsconfig.json").is_file()
+    assert (scan_root / "package.json").is_file()
+    assert (scan_root / "src" / "cli.js").is_file()
+    assert (scan_root / "src" / "app.ts").is_file()
+    assert (scan_root / "src" / "Main.java").is_file()
+    assert not (scan_root / "node_modules" / "pkg" / "index.js").exists()
+    assert not (scan_root / "assets" / "logo.png").exists()
+    assert not (scan_root / "bin" / "tool.exe").exists()
+    assert not (scan_root / "out" / "Main.class").exists()
+
+    # Source file cap still blocks when > max_py_files source files exist
+    with pytest.raises(GitHubFetchError) as cap_exc:
+        safe_extract_zip(buf.getvalue(), tmp_path / "over_cap", max_py_files=2)
+    assert cap_exc.value.status_code == 413
+
+    # Zip-slip traversal & symlink guards still apply to non-Python files
+    slip_buf = io.BytesIO()
+    with zipfile.ZipFile(slip_buf, "w") as zf:
+        zf.writestr("wrap/../../evil.ts", "export const x = 1;\n")
+    with pytest.raises(GitHubFetchError) as slip_exc:
+        safe_extract_zip(slip_buf.getvalue(), tmp_path / "slip")
+    assert slip_exc.value.status_code == 400
+
+    sym_buf = io.BytesIO()
+    with zipfile.ZipFile(sym_buf, "w") as zf:
+        info = zipfile.ZipInfo("wrap/link.java")
+        info.external_attr = (0o120777 & 0xFFFF) << 16
+        zf.writestr(info, "/etc/passwd")
+    with pytest.raises(GitHubFetchError) as sym_exc:
+        safe_extract_zip(sym_buf.getvalue(), tmp_path / "sym")
+    assert sym_exc.value.status_code == 400
+
+
+def test_pr_impact_computes_blast_radius_for_js_ts_and_java(tmp_path: Path) -> None:
+    registry = ParserRegistry()
+
+    # 1. JS/TS PR impact
+    js_db = tmp_path / "js_pr.db"
+    js_res = registry.parse_directory(JS_TS_REPO)
+    with GraphStore(js_db) as store:
+        store.save_graph(RepoMeta(repo_name="acme/js-ts"), js_res)
+        pr_info = PullRequestInfo(
+            number=12,
+            title="Update sanitize helper",
+            html_url="https://github.com/acme/js-ts/pull/12",
+            state="open",
+            head_sha="abc1234",
+            head_ref="feat/sanitize",
+            base_ref="main",
+        )
+        pr_files = [
+            PullRequestFile(filename="src/utils/index.ts", status="modified", additions=4),
+            PullRequestFile(filename="README.md", status="modified", additions=2),
+        ]
+        result = analyze_pr_impact(
+            store,
+            owner="acme",
+            repo="js-ts",
+            pr_info=pr_info,
+            pr_files=pr_files,
+        )
+
+    assert [f.filename for f in result.changed_files] == ["src/utils/index.ts"]
+    blast_ids = {n.id for n in result.blast_radius}
+    test_ids = {n.id for n in result.affected_tests}
+    assert "src/service.ts::TaskService.runAsync" in blast_ids
+    assert "src/service.ts::TaskService.execute" in blast_ids
+    assert "tests/service.test.ts::testTaskService" in test_ids
+
+    # 2. Java PR impact
+    java_db = tmp_path / "java_pr.db"
+    java_res = registry.parse_directory(JAVA_REPO)
+    with GraphStore(java_db) as store:
+        store.save_graph(RepoMeta(repo_name="acme/java-app"), java_res)
+        java_pr_info = PullRequestInfo(
+            number=77,
+            title="Update UserService.find",
+            html_url="https://github.com/acme/java-app/pull/77",
+            state="open",
+            head_sha="def5678",
+            head_ref="fix/user-find",
+            base_ref="main",
+        )
+        java_pr_files = [
+            PullRequestFile(
+                filename="src/main/java/com/acme/service/UserService.java",
+                status="modified",
+                additions=5,
+            )
+        ]
+        java_result = analyze_pr_impact(
+            store,
+            owner="acme",
+            repo="java-app",
+            pr_info=java_pr_info,
+            pr_files=java_pr_files,
+        )
+
+    assert len(java_result.changed_files) == 1
+    java_blast_ids = {n.id for n in java_result.blast_radius}
+    java_test_ids = {n.id for n in java_result.affected_tests}
+    assert (
+        "src/main/java/com/acme/web/UserController.java::UserController.getUser"
+        in java_blast_ids
+    )
+    assert "src/main/java/com/acme/AppMain.java::AppMain.main" in java_blast_ids
+    assert (
+        "src/test/java/com/acme/UserServiceTest.java::UserServiceTest.testFindUser"
+        in java_test_ids
+    )
+
+
+def test_graphrag_retrieval_and_multilang_citations_with_java_overloads(tmp_path: Path) -> None:
+    registry = ParserRegistry()
+
+    # TS retrieval + citations
+    ts_db = tmp_path / "ts_rag.db"
+    with GraphStore(ts_db) as store:
+        store.save_graph(RepoMeta(repo_name="acme/js-ts"), registry.parse_directory(JS_TS_REPO))
+        pack = GraphRetriever().retrieve(
+            store,
+            "How does TaskService.execute use sanitize?",
+            focus_node_id="src/service.ts::TaskService.execute",
+            public_mode=True,
+        )
+        assert "(function, typescript)" in pack.context_text
+        ts_snapshot = GraphVerificationSnapshot.from_store(store)
+
+    ts_answer = (
+        "Method [src/service.ts::TaskService.execute] delegates to [src/utils/index.ts::sanitize] "
+        "and src/service.ts:10. Ignore fake [src/missing.ts::nope] and src/service.ts:9999."
+    )
+    ts_cits = {c.raw: c for c in extract_and_verify_citations(ts_answer, ts_snapshot)}
+    assert ts_cits["src/service.ts::TaskService.execute"].verified is True
+    assert ts_cits["src/utils/index.ts::sanitize"].verified is True
+    assert ts_cits["src/service.ts:10"].verified is True
+    assert ts_cits["src/service.ts:10"].node_id == "src/service.ts::TaskService.execute"
+    assert ts_cits["src/missing.ts::nope"].verified is False
+    assert ts_cits["src/service.ts:9999"].verified is False
+
+    # Java retrieval + overloaded method citations (commas + String[])
+    java_db = tmp_path / "java_rag.db"
+    user_svc = "src/main/java/com/acme/service/UserService.java"
+    with GraphStore(java_db) as store:
+        store.save_graph(RepoMeta(repo_name="acme/java-app"), registry.parse_directory(JAVA_REPO))
+        java_pack = GraphRetriever().retrieve(
+            store,
+            "Explain UserService.find and batch overloads",
+            focus_node_id=f"{user_svc}::UserService.find(String,boolean)",
+            public_mode=True,
+        )
+        assert "(function, java)" in java_pack.context_text
+        java_snapshot = GraphVerificationSnapshot.from_store(store)
+
+    java_answer = (
+        f"Controller calls [{user_svc}::UserService.find(String,boolean)] which delegates at "
+        f"{user_svc}:28, while [{user_svc}::UserService.batch(Map,String[])] handles varargs, "
+        f"and unbracketed {user_svc}::UserService.find(String) handles single lookups. "
+        f"Ignore [{user_svc}::UserService.missing(String[])] and com/acme/Ghost.java:10."
+    )
+    java_cits = {c.raw: c for c in extract_and_verify_citations(java_answer, java_snapshot)}
+    assert java_cits[f"{user_svc}::UserService.find(String,boolean)"].verified is True
+    assert (
+        java_cits[f"{user_svc}::UserService.find(String,boolean)"].node_id
+        == f"{user_svc}::UserService.find(String,boolean)"
+    )
+    assert java_cits[f"{user_svc}::UserService.batch(Map,String[])"].verified is True
+    assert (
+        java_cits[f"{user_svc}::UserService.batch(Map,String[])"].node_id
+        == f"{user_svc}::UserService.batch(Map,String[])"
+    )
+    assert java_cits[f"{user_svc}::UserService.find(String)"].verified is True
+    assert java_cits[f"{user_svc}:28"].verified is True
+    assert java_cits[f"{user_svc}:28"].node_id == f"{user_svc}::UserService.find(String,boolean)"
+    assert java_cits[f"{user_svc}::UserService.missing(String[])"].verified is False
+    assert java_cits["com/acme/Ghost.java:10"].verified is False

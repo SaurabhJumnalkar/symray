@@ -17,7 +17,11 @@ import httpx
 
 from repograph.config import Settings
 from repograph.core.models import RepoMeta
+from repograph.core.parser_base import IGNORED_DIRS
+from repograph.core.registry import SUPPORTED_EXTENSIONS
 from repograph.github.url_parser import ALLOWED_FETCH_HOSTS, GitHubTarget
+
+_EXTRACT_CONFIG_FILES = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
 
 API_BASE = "https://api.github.com"
 MAX_REDIRECTS = 5
@@ -123,10 +127,10 @@ def safe_extract_zip(
     max_decompressed_bytes: int = 100 * 1024 * 1024,
     max_py_files: int = 1500,
 ) -> Path:
-    """Safely extract Python files from a GitHub zipball into `dest_dir`.
+    """Safely extract supported source and JS/TS config files from a GitHub zipball.
 
     Protects against zip-slip traversal, symlinks, zip bombs (decompressed byte
-    cap), and excessive file counts. Never executes any extracted code.
+    cap), and excessive source file counts. Never executes any extracted code.
     """
     extract_root = dest_dir.resolve()
     extract_root.mkdir(parents=True, exist_ok=True)
@@ -163,7 +167,7 @@ def safe_extract_zip(
 
         subdir_prefix = f"{norm_subdir}/" if norm_subdir else ""
         subdir_seen = not bool(norm_subdir)
-        py_count = 0
+        source_count = 0
         total_bytes = 0
 
         for info, parts in entries:
@@ -177,15 +181,24 @@ def safe_extract_zip(
             ):
                 subdir_seen = True
 
-            if info.is_dir() or not rel_posix.endswith(".py"):
+            if info.is_dir():
+                continue
+            if any(seg in IGNORED_DIRS for seg in rel_parts[:-1]):
                 continue
 
-            py_count += 1
-            if py_count > max_py_files:
-                raise GitHubFetchError(
-                    f"Repository exceeds the limit of {max_py_files} Python files.",
-                    status_code=413,
-                )
+            lowered_name = rel_parts[-1].lower()
+            is_source = lowered_name.endswith(SUPPORTED_EXTENSIONS)
+            is_config = lowered_name in _EXTRACT_CONFIG_FILES
+            if not is_source and not is_config:
+                continue
+
+            if is_source:
+                source_count += 1
+                if source_count > max_py_files:
+                    raise GitHubFetchError(
+                        f"Repository exceeds the limit of {max_py_files} source files.",
+                        status_code=413,
+                    )
 
             target_path = (extract_root / rel_posix).resolve()
             if not target_path.is_relative_to(extract_root):

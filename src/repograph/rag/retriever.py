@@ -109,7 +109,7 @@ _HEALTH_KEYWORDS = (
 _CAMEL_BOUNDARY_1 = re.compile(r"([a-z0-9])([A-Z])")
 _CAMEL_BOUNDARY_2 = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _NON_ALNUM_RE = re.compile(r"[^A-Za-z0-9]+")
-_RAW_IDENT_RE = re.compile(r"[A-Za-z0-9_.\-/]+(?:::[A-Za-z0-9_.]+)?")
+_RAW_IDENT_RE = re.compile(r"[A-Za-z0-9_.\-/]+(?:::[A-Za-z0-9_.,()\[\]#]+)?")
 
 
 class GraphContextPack(BaseModel):
@@ -500,8 +500,9 @@ class GraphRetriever:
             flag_str = f" flags={','.join(flags)}" if flags else ""
             doc = f" | doc: {node.docstring.splitlines()[0][:120]}" if node.docstring else ""
             entry = (
-                f"- [{node.id}] ({node.kind.value}) {node.file_path}:{node.start_line}"
-                f"-{node.end_line} complexity={node.complexity}{flag_str}{doc}"
+                f"- [{node.id}] ({node.kind.value}, {node.language}) "
+                f"{node.file_path}:{node.start_line}-{node.end_line} "
+                f"complexity={node.complexity}{flag_str}{doc}"
             )
             if not _append_line(entry):
                 break

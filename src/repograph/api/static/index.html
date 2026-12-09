@@ -24,7 +24,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=6" />
+  <link rel="stylesheet" href="/static/styles.css?v=7" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -209,6 +209,8 @@
           <button class="filter-pill is-active" type="button" data-filter-edge="contains" aria-pressed="true">Contains</button>
         </div>
 
+        <div id="lang-filter-group" class="filter-group lang-filter-group" aria-label="Languages" hidden></div>
+
         <div class="toggle-row">
           <div class="toggle-item">
             <label class="switch-label">
@@ -257,7 +259,7 @@
         <div class="canvas-empty-card">
           <p class="canvas-empty-title">Deterministic codebase graph</p>
           <p class="canvas-empty-copy">
-            Index a local Python repository or paste a GitHub repo/branch/PR URL above to inspect calls, imports, blast radius, and exact line-level proofs.
+            Index a local repository (Python, JS/TS, Java) or paste a GitHub repo/branch/PR URL above to inspect calls, imports, blast radius, and exact line-level proofs.
           </p>
         </div>
       </div>
@@ -723,6 +725,6 @@
   <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

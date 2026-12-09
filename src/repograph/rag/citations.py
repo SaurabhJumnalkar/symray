@@ -9,15 +9,21 @@ from dataclasses import dataclass, field
 from pydantic import BaseModel
 
 from repograph.core.models import DependencyEdge, NodeKind, SymbolNode
+from repograph.core.registry import SUPPORTED_EXTENSIONS
 from repograph.core.store import GraphStore
 from repograph.rag.retriever import GraphContextPack
 
-_BRACKET_CIT_RE = re.compile(r"\[([^\[\]\n]{1,200})\](?!\()")
-_SYMBOL_ID_RE = re.compile(r"(?<![A-Za-z0-9_.\-/])([A-Za-z0-9_.\-/]+\.py::[A-Za-z0-9_.]+)")
-_FILE_LINE_RE = re.compile(
-    r"(?<![A-Za-z0-9_.\-/])([A-Za-z0-9_.\-/]+\.py):(\d+)(?:-\d+)?(?![A-Za-z0-9_])"
+_EXT_ALT = "|".join(re.escape(ext.lstrip(".")) for ext in SUPPORTED_EXTENSIONS)
+_BRACKET_CIT_RE = re.compile(r"\[((?:[^\[\]\n]|\[[^\[\]\n]*\]){1,200})\](?!\()")
+_SYMBOL_ID_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.\-/])([A-Za-z0-9_.\-/]+\.(?:{_EXT_ALT})::[A-Za-z0-9_.,()\[\]#]+(?<![.,]))"
 )
-_FILE_LINE_PARSED_RE = re.compile(r"^([A-Za-z0-9_.\-/]+\.py):(\d+)(?:-\d+)?$")
+_FILE_LINE_RE = re.compile(
+    rf"(?<![A-Za-z0-9_.\-/])([A-Za-z0-9_.\-/]+\.(?:{_EXT_ALT})):(\d+)(?:-\d+)?(?![A-Za-z0-9_])"
+)
+_FILE_LINE_PARSED_RE = re.compile(
+    rf"^([A-Za-z0-9_.\-/]+\.(?:{_EXT_ALT})):(\d+)(?:-\d+)?$"
+)
 
 
 class Citation(BaseModel):

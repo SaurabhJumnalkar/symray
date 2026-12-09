@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from repograph.core.analyzer import GraphAnalyzer
 from repograph.core.models import CycleIssue, RepoMeta, SymbolNode
+from repograph.core.registry import SUPPORTED_EXTENSIONS
 from repograph.core.store import GraphStore
 from repograph.github.fetcher import PullRequestFile, PullRequestInfo
 
@@ -74,7 +75,9 @@ def analyze_pr_impact(
     changed_symbols_map: dict[str, SymbolNode] = {}
 
     for pr_file in pr_files:
-        if not pr_file.filename.endswith(".py") and not pr_file.previous_filename.endswith(".py"):
+        if not pr_file.filename.lower().endswith(
+            SUPPORTED_EXTENSIONS
+        ) and not pr_file.previous_filename.lower().endswith(SUPPORTED_EXTENSIONS):
             continue
         matched = nodes_by_file.get(pr_file.filename, []) if pr_file.status != "removed" else []
         for sym in matched:

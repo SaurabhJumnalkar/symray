@@ -27,6 +27,8 @@
 
     nodeFilters: new Set(["file", "class", "function"]),
     edgeFilters: new Set(["calls", "imports", "contains"]),
+    availableLanguages: [],
+    langFilters: new Set(),
     hideTests: false,
     clusterMode: false,
     expandedFolders: new Set(),
@@ -104,6 +106,7 @@
     symbolSearch: document.getElementById("symbol-search"),
     nodeFilterBtns: Array.from(document.querySelectorAll("[data-filter-node]")),
     edgeFilterBtns: Array.from(document.querySelectorAll("[data-filter-edge]")),
+    langFilterGroup: document.getElementById("lang-filter-group"),
     hideTestsToggle: document.getElementById("toggle-hide-tests"),
     clusterToggle: document.getElementById("toggle-cluster-folder"),
     symbolTree: document.getElementById("symbol-tree"),
@@ -183,7 +186,7 @@
   const FEATURE_INFO = {
     analyze: {
       title: "Repository Analyzer",
-      what: "Indexes local Python directories or public GitHub URLs (repo, tree/branch/subdir, or pull requests) into a dependency graph.",
+      what: "Indexes local repositories (Python, JS/TS, Java) or public GitHub URLs (repo, tree/branch/subdir, or pull requests) into a dependency graph.",
       how: "Paste a local path, GitHub URL, or owner/repo shorthand above, or swap github.com for this host in your browser URL.",
       example: "https://github.com/psf/requests",
     },
@@ -195,7 +198,7 @@
     },
     "pr-impact": {
       title: "PR Blast Radius",
-      what: "Maps changed Python files in a Pull Request to symbols and computes aggregated upstream callers and impacted tests.",
+      what: "Maps changed source files in a Pull Request to symbols and computes aggregated upstream callers and impacted tests.",
       how: "Paste a GitHub /pull/<id> URL above or open /owner/repo/pull/<id> to inspect PR risk.",
       example: "https://github.com/owner/repo/pull/42",
     },
@@ -362,6 +365,91 @@
     if (node.kind === "file") return cssVar("--node-file", "#4F46E5");
     if (node.kind === "class") return cssVar("--node-class", "#0D9488");
     return cssVar("--node-function", "#D97706");
+  }
+
+  const LANG_META = {
+    python: { badge: "PY", label: "Python" },
+    typescript: { badge: "TS", label: "TypeScript" },
+    javascript: { badge: "JS", label: "JavaScript" },
+    java: { badge: "JAVA", label: "Java" },
+  };
+
+  function normalizeLang(lang) {
+    return String(lang || "python").trim().toLowerCase() || "python";
+  }
+
+  function formatLangBadge(lang) {
+    const key = normalizeLang(lang);
+    return LANG_META[key]?.badge || key.toUpperCase();
+  }
+
+  function formatLangLabel(lang) {
+    const key = normalizeLang(lang);
+    return LANG_META[key]?.label || key;
+  }
+
+  function isPolyglotGraph() {
+    return state.availableLanguages.length >= 2;
+  }
+
+  function nodePassesLanguageFilter(node) {
+    if (!isPolyglotGraph()) return true;
+    return state.langFilters.has(normalizeLang(node.language));
+  }
+
+  function syncAvailableLanguages(resetFilters = false) {
+    const order = ["python", "typescript", "javascript", "java"];
+    const found = new Set(state.rawNodes.map((n) => normalizeLang(n.language)));
+    state.availableLanguages = Array.from(found).sort((a, b) => {
+      const ia = order.indexOf(a);
+      const ib = order.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return a.localeCompare(b);
+    });
+    const hasOverlap = state.availableLanguages.some((l) => state.langFilters.has(l));
+    if (resetFilters || !hasOverlap) {
+      state.langFilters = new Set(state.availableLanguages);
+    } else {
+      state.langFilters = new Set(
+        state.availableLanguages.filter((l) => state.langFilters.has(l))
+      );
+    }
+    renderLanguageFilters();
+  }
+
+  function renderLanguageFilters() {
+    if (!els.langFilterGroup) return;
+    els.langFilterGroup.innerHTML = "";
+    if (!isPolyglotGraph()) {
+      els.langFilterGroup.hidden = true;
+      return;
+    }
+    els.langFilterGroup.hidden = false;
+    state.availableLanguages.forEach((lang) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const active = state.langFilters.has(lang);
+      btn.className = active ? "filter-pill is-active" : "filter-pill";
+      btn.dataset.filterLang = lang;
+      btn.setAttribute("aria-pressed", String(active));
+      btn.textContent = formatLangLabel(lang);
+      btn.addEventListener("click", () => {
+        if (state.langFilters.has(lang)) {
+          state.langFilters.delete(lang);
+          btn.classList.remove("is-active");
+          btn.setAttribute("aria-pressed", "false");
+        } else {
+          state.langFilters.add(lang);
+          btn.classList.add("is-active");
+          btn.setAttribute("aria-pressed", "true");
+        }
+        renderSymbolTree();
+        rebuildAndRenderGraph(false);
+      });
+      els.langFilterGroup.appendChild(btn);
+    });
   }
 
   function getExportPrefix() {
@@ -796,6 +884,7 @@
     state.nodesById = new Map(state.rawNodes.map((n) => [n.id, n]));
     state.edgesById = new Map(state.rawEdges.map((e) => [e.id, e]));
 
+    syncAvailableLanguages(false);
     populatePathSelects();
     if (els.symbolSearch && els.symbolSearch.hasAttribute("readonly")) {
       els.symbolSearch.value = "";
@@ -844,7 +933,7 @@
         `</div>` +
         `<p class="pr-title">${escapeHtml(pr.title || "Pull Request")}</p>` +
         `<div class="pr-stats-row mono tabular">` +
-        `<span class="pr-stat-chip">${changedFilesCount} .py files</span>` +
+        `<span class="pr-stat-chip">${changedFilesCount} files</span>` +
         `<span class="pr-stat-chip is-blast">${blastCount} impacted</span>` +
         `<span class="pr-stat-chip">${testsCount} tests</span>` +
         `<span class="pr-stat-chip">${cyclesCount} cycles</span>` +
@@ -855,7 +944,7 @@
       els.prChangedList.innerHTML = "";
       const changed = result.changed_symbols || [];
       if (changed.length === 0) {
-        els.prChangedList.innerHTML = '<p class="muted-note">No changed Python symbols matched in graph.</p>';
+        els.prChangedList.innerHTML = '<p class="muted-note">No changed symbols matched in graph.</p>';
       } else {
         changed.slice(0, 40).forEach((sym) => {
           const btn = document.createElement("button");
@@ -977,6 +1066,7 @@
 
       clearPrImpact(false);
       clearSelection(false);
+      state.langFilters.clear();
       state.savedPositions.clear();
       state.expandedFolders.clear();
       replaceBrowserPath(swapPathFromMeta(payload.repo_meta, null), preserveQuery);
@@ -1039,6 +1129,7 @@
     const q = state.searchQuery.trim().toLowerCase();
     return state.rawNodes.filter((n) => {
       if (!state.nodeFilters.has(n.kind)) return false;
+      if (!nodePassesLanguageFilter(n)) return false;
       if (!q) return true;
       return (
         n.name.toLowerCase().includes(q) ||
@@ -1144,12 +1235,26 @@
 
         itemBtn.appendChild(mainSpan);
 
-        if (node.kind === "function" && node.complexity > 1) {
-          const cc = document.createElement("span");
-          cc.className = "tree-item-cc mono tabular";
-          cc.textContent = `${node.complexity}`;
-          cc.title = `Cyclomatic complexity: ${node.complexity}`;
-          itemBtn.appendChild(cc);
+        const hasCC = node.kind === "function" && node.complexity > 1;
+        const showLang = isPolyglotGraph() && node.kind === "file";
+        if (hasCC || showLang) {
+          const metaWrap = document.createElement("span");
+          metaWrap.className = "tree-item-meta";
+          if (showLang) {
+            const langTag = document.createElement("span");
+            langTag.className = "tree-item-lang mono";
+            langTag.textContent = formatLangBadge(node.language);
+            langTag.title = formatLangLabel(node.language);
+            metaWrap.appendChild(langTag);
+          }
+          if (hasCC) {
+            const cc = document.createElement("span");
+            cc.className = "tree-item-cc mono tabular";
+            cc.textContent = `${node.complexity}`;
+            cc.title = `Cyclomatic complexity: ${node.complexity}`;
+            metaWrap.appendChild(cc);
+          }
+          itemBtn.appendChild(metaWrap);
         }
 
         itemBtn.addEventListener("click", () => {
@@ -1270,7 +1375,9 @@
   }
 
   function buildVisibleGraphData() {
-    const baseNodes = state.rawNodes.filter((n) => state.nodeFilters.has(n.kind));
+    const baseNodes = state.rawNodes.filter(
+      (n) => state.nodeFilters.has(n.kind) && nodePassesLanguageFilter(n)
+    );
 
     if (!state.clusterMode) {
       const visibleSet = new Set(baseNodes.map((n) => n.id));
@@ -1923,16 +2030,29 @@
     const head = document.createElement("div");
     head.className = "symbol-card-head";
 
+    const badgesWrap = document.createElement("span");
+    badgesWrap.className = "symbol-card-badges";
+
     const badge = document.createElement("span");
     badge.className = "kind-badge";
     badge.dataset.kind = node.is_test ? "test" : node.kind;
     badge.textContent = node.is_test ? `test ${node.kind}` : node.kind;
 
+    const lang = normalizeLang(node.language);
+    const langBadge = document.createElement("span");
+    langBadge.className = "lang-badge mono";
+    langBadge.dataset.lang = lang;
+    langBadge.textContent = formatLangBadge(lang);
+    langBadge.title = formatLangLabel(lang);
+
+    badgesWrap.appendChild(badge);
+    badgesWrap.appendChild(langBadge);
+
     const ccPill = document.createElement("span");
     ccPill.className = "metric-pill mono tabular";
     ccPill.textContent = `CC ${node.complexity}`;
 
-    head.appendChild(badge);
+    head.appendChild(badgesWrap);
     head.appendChild(ccPill);
 
     const title = document.createElement("h3");
@@ -2176,7 +2296,14 @@
     }
     renderImpactLists([], [], {});
     syncTreeSelectionHighlight();
-    applyGraphHighlights();
+    if (shouldFit && isPolyglotGraph() && state.langFilters.size < state.availableLanguages.length) {
+      state.langFilters = new Set(state.availableLanguages);
+      renderLanguageFilters();
+      renderSymbolTree();
+      rebuildAndRenderGraph(false);
+    } else {
+      applyGraphHighlights();
+    }
     updateUrlState();
     if (shouldFit) fitView(true);
   }
@@ -2635,8 +2762,11 @@
           const tr = document.createElement("tr");
           tr.className = "is-clickable";
           tr.title = fn.id;
+          const langTag = isPolyglotGraph()
+            ? `<span class="table-lang-tag mono">${escapeHtml(formatLangBadge(fn.language))}</span>`
+            : "";
           tr.innerHTML =
-            `<td class="mono">${escapeHtml(fn.id)}</td>` +
+            `<td><div class="table-sym-cell"><span class="table-sym-id mono">${escapeHtml(fn.id)}</span>${langTag}</div></td>` +
             `<td class="num-col">${fn.complexity}</td>`;
           tr.addEventListener("click", () => {
             selectNode(fn.id, { panTo: true, switchToInspector: false });
@@ -2658,8 +2788,11 @@
           const tr = document.createElement("tr");
           tr.className = "is-clickable";
           tr.title = sym.id;
+          const langTag = isPolyglotGraph()
+            ? `<span class="table-lang-tag mono">${escapeHtml(formatLangBadge(sym.language))}</span>`
+            : "";
           tr.innerHTML =
-            `<td class="mono">${escapeHtml(sym.id)}</td>` +
+            `<td><div class="table-sym-cell"><span class="table-sym-id mono">${escapeHtml(sym.id)}</span>${langTag}</div></td>` +
             `<td class="num-col">${sym.start_line}</td>`;
           tr.addEventListener("click", () => {
             selectNode(sym.id, { panTo: true, switchToInspector: false });
