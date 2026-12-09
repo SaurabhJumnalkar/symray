@@ -157,6 +157,7 @@ class Settings:
     public_mode: bool = False
     db_path: Path = Path(".repograph.db")
     cache_dir: Path = Path(".repograph_cache")
+    seed_cache_dir: Path | None = None
     cache_ttl_seconds: int = 24 * 60 * 60
     cache_max_bytes: int = 500 * 1024 * 1024
     max_download_bytes: int = 25 * 1024 * 1024
@@ -210,10 +211,12 @@ class Settings:
             _env_bool("REPOGRAPH_RATE_LIMIT_ENABLED") if raw_rl_enabled is not None else None
         )
         raw_showcase = os.getenv("REPOGRAPH_SHOWCASE_REPOS")
+        raw_seed = os.getenv("REPOGRAPH_SEED_CACHE_DIR", "").strip()
         return cls(
             public_mode=_env_bool("REPOGRAPH_PUBLIC_MODE", False),
             db_path=Path(os.getenv("REPOGRAPH_DB_PATH", ".repograph.db")),
             cache_dir=Path(os.getenv("REPOGRAPH_CACHE_DIR", ".repograph_cache")),
+            seed_cache_dir=Path(raw_seed) if raw_seed else None,
             cache_ttl_seconds=_env_int("REPOGRAPH_CACHE_TTL_SECONDS", 24 * 60 * 60),
             cache_max_bytes=_env_int("REPOGRAPH_CACHE_MAX_BYTES", 500 * 1024 * 1024),
             max_download_bytes=_env_int("REPOGRAPH_MAX_DOWNLOAD_BYTES", 25 * 1024 * 1024),

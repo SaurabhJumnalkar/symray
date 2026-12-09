@@ -2511,6 +2511,29 @@ body.is-resizing .drawer-right {
   line-height: 15px;
 }
 
+.showcase-local-link {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font-size: 11px;
+  color: var(--text-muted);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color 150ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 150ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 150ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.showcase-local-link:hover {
+  color: var(--text-primary);
+  border-color: var(--border);
+  background-color: var(--surface-bg);
+}
+
 @media (max-width: 820px) {
   .sidebar-left {
     max-width: 42vw;

@@ -14,6 +14,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -505,9 +506,12 @@ def create_app(
         resolved_settings.cache_dir,
         ttl_seconds=resolved_settings.cache_ttl_seconds,
         max_bytes=resolved_settings.cache_max_bytes,
+        seed_cache_dir=resolved_settings.seed_cache_dir,
     )
 
     application.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+    application.add_middleware(GZipMiddleware, minimum_size=500)
 
     @application.middleware("http")
     async def no_store_shell_assets(request: Request, call_next):

@@ -24,7 +24,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -165,6 +165,15 @@
   <div id="showcase-bar" class="showcase-bar" hidden aria-label="Example repositories">
     <span class="showcase-label">Try showcase:</span>
     <div id="showcase-chips" class="showcase-chips"></div>
+    <a
+      id="showcase-local-link"
+      class="showcase-local-link"
+      href="https://github.com/SaurabhJumnalkar/repograph#local-cli"
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      Large or private repo? Run locally &#8599;
+    </a>
   </div>
 
   <main class="workspace">
@@ -730,6 +739,6 @@
   <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js?v=12"></script>
+  <script src="/static/app.js?v=13"></script>
 </body>
 </html>

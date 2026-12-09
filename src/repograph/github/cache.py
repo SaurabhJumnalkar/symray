@@ -73,17 +73,64 @@ class SnapshotCache:
         *,
         ttl_seconds: int = 24 * 60 * 60,
         max_bytes: int = 500 * 1024 * 1024,
+        seed_cache_dir: Path | str | None = None,
     ) -> None:
         self.cache_dir = Path(cache_dir)
         self.snapshots_dir = self.cache_dir / "snapshots"
         self.index_db_path = self.cache_dir / "cache_index.db"
         self.ttl_seconds = ttl_seconds
         self.max_bytes = max_bytes
+        self.seed_cache_dir = Path(seed_cache_dir) if seed_cache_dir else None
         self._lock = threading.Lock()
         self._active_leases: dict[str, int] = {}
         self._deferred_unlinks: dict[str, Path] = {}
         self.snapshots_dir.mkdir(parents=True, exist_ok=True)
+        self._hydrate_from_seed_dir()
         self._init_index()
+
+    def _hydrate_from_seed_dir(self) -> None:
+        """Copy prewarmed seed snapshots into an uninitialized `cache_dir`."""
+        if self.seed_cache_dir is None:
+            return
+        seed_index = self.seed_cache_dir / "cache_index.db"
+        if not seed_index.is_file() or self.index_db_path.exists():
+            return
+        with contextlib.suppress(OSError):
+            if self.seed_cache_dir.resolve() == self.cache_dir.resolve():
+                return
+
+        with self._lock:
+            if self.index_db_path.exists():
+                return
+            seed_snapshots_dir = self.seed_cache_dir / "snapshots"
+            if seed_snapshots_dir.is_dir():
+                for snap_file in seed_snapshots_dir.glob("*.db"):
+                    if snap_file.is_file():
+                        dest_file = self.snapshots_dir / snap_file.name
+                        _backup_sqlite(snap_file, dest_file)
+
+            _backup_sqlite(seed_index, self.index_db_path)
+            conn = self._connect_index()
+            try:
+                now = time.time()
+                rows = conn.execute(
+                    "SELECT cache_key, db_file, created_at FROM snapshots;"
+                ).fetchall()
+                with conn:
+                    for row in rows:
+                        c_key = str(row["cache_key"])
+                        new_db_file = self.snapshots_dir / Path(str(row["db_file"])).name
+                        fresh_ts = max(float(row["created_at"]), now)
+                        conn.execute(
+                            """
+                            UPDATE snapshots
+                            SET db_file = ?, created_at = ?, last_accessed_at = ?
+                            WHERE cache_key = ?;
+                            """,
+                            (str(new_db_file), fresh_ts, fresh_ts, c_key),
+                        )
+            finally:
+                conn.close()
 
     def _connect_index(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.index_db_path), timeout=30.0)

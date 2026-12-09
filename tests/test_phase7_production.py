@@ -580,12 +580,15 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     html = client.get("/").text
     assert 'id="showcase-bar"' in html
     assert 'id="showcase-chips"' in html
-    assert "/static/styles.css?v=12" in html
-    assert "/static/app.js?v=12" in html
+    assert 'id="showcase-local-link"' in html
+    assert "https://github.com/SaurabhJumnalkar/repograph#local-cli" in html
+    assert "/static/styles.css?v=13" in html
+    assert "/static/app.js?v=13" in html
 
     css = client.get("/static/styles.css").text
     assert ".showcase-bar" in css
     assert ".showcase-chip" in css
+    assert ".showcase-local-link" in css
     assert ".node-label.is-label-hidden" in css
     assert ".symbol-card-doc.is-clamped" in css
     assert ".doc-toggle-btn" in css
@@ -611,7 +614,12 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     assert "python:3.12-slim" in dockerfile
     assert "USER repograph" in dockerfile
     assert "/api/healthz" in dockerfile
-    assert '"--workers", "1"' in dockerfile
+    assert "os.environ.get('PORT', '8000')" in dockerfile
+    assert "${PORT:-8000}" in dockerfile
+    assert "--factory" in dockerfile
+    assert "--workers 1" in dockerfile
+    assert "REPOGRAPH_SEED_CACHE_DIR=/opt/repograph/seed_cache" in dockerfile
+    assert "ARG PREWARM_SHOWCASE=true" in dockerfile
 
     dockerignore = (repo_root / ".dockerignore").read_text(encoding="utf-8")
     for excluded in (".venv/", ".git/", "tests/", ".env"):
@@ -685,3 +693,81 @@ export function createClient(): void {}
     assert "{@code" not in fn_node.docstring
     assert "Record<string, T>" in fn_node.docstring
     assert "ClientOpts" in fn_node.docstring
+
+
+def test_gzip_middleware_compresses_large_graph_payloads(tmp_path: Path) -> None:
+    db_path = tmp_path / "gzip.db"
+    cache_dir = tmp_path / "gzip_cache"
+    app = create_app(
+        db_path=db_path,
+        settings=Settings(public_mode=False, db_path=db_path, cache_dir=cache_dir),
+    )
+    client = TestClient(app)
+
+    idx = client.post("/api/index", json={"path": str(SAMPLE_REPO)})
+    assert idx.status_code == 200
+
+    res = client.get("/api/graph", headers={"Accept-Encoding": "gzip"})
+    assert res.status_code == 200
+    assert res.headers.get("content-encoding") == "gzip"
+    assert len(res.json()["nodes"]) > 0
+
+
+def test_snapshot_cache_seed_dir_hydration_and_non_overwrite(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import shutil
+
+    seed_dir = tmp_path / "seed_cache"
+    target_dir = tmp_path / "mounted_volume_cache"
+    src_db = tmp_path / "seed_src.db"
+    _write_minimal_db(src_db, "karpathy/nanoGPT")
+
+    seed_cache = SnapshotCache(seed_dir)
+    seeded = seed_cache.store_snapshot(
+        owner="karpathy",
+        repo="nanoGPT",
+        commit_sha="seedsha123",
+        subdir="",
+        source_db_path=src_db,
+    )
+    assert seeded is not None
+    assert (seed_dir / "cache_index.db").is_file()
+
+    # Verify Settings.from_env() reads REPOGRAPH_SEED_CACHE_DIR
+    monkeypatch.setenv("REPOGRAPH_SEED_CACHE_DIR", str(seed_dir))
+    env_settings = Settings.from_env()
+    assert env_settings.seed_cache_dir == seed_dir
+
+    # Hydrate into empty target_dir, then remove seed_dir to prove copied files are self-contained
+    hydrated = SnapshotCache(target_dir, seed_cache_dir=seed_dir)
+    shutil.rmtree(seed_dir)
+
+    assert (target_dir / "cache_index.db").is_file()
+    with hydrated.acquire_snapshot(seeded.snapshot_id) as pinned:
+        assert pinned is not None
+        assert pinned.db_file.is_file()
+        assert pinned.db_file.resolve().is_relative_to(target_dir.resolve())
+        with GraphStore(pinned.db_file) as store:
+            assert store.get_meta().repo_name == "karpathy/nanoGPT"
+            assert store.counts() == (1, 0)
+
+    # Re-initializing on an already-populated cache_dir must NOT overwrite existing entries
+    other_seed_dir = tmp_path / "other_seed"
+    other_src = tmp_path / "other_src.db"
+    _write_minimal_db(other_src, "expressjs/express")
+    other_seed = SnapshotCache(other_seed_dir).store_snapshot(
+        owner="expressjs",
+        repo="express",
+        commit_sha="othersha999",
+        subdir="",
+        source_db_path=other_src,
+    )
+    assert other_seed is not None
+
+    existing = SnapshotCache(target_dir, seed_cache_dir=other_seed_dir)
+    with existing.acquire_snapshot(seeded.snapshot_id) as still_here:
+        assert still_here is not None
+    with existing.acquire_snapshot(other_seed.snapshot_id) as should_not_overwrite:
+        assert should_not_overwrite is None
