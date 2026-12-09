@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -24,6 +24,14 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_first(*names: str, default: str = "") -> str:
+    for name in names:
+        raw = os.getenv(name)
+        if raw is not None and raw.strip():
+            return raw.strip()
+    return default
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Runtime settings loaded from environment variables."""
@@ -37,13 +45,35 @@ class Settings:
     max_decompressed_bytes: int = 100 * 1024 * 1024
     max_py_files: int = 1500
     parse_timeout_seconds: int = 20
-    github_token: str = ""
-    llm_base_url: str = "https://api.openai.com/v1"
-    llm_model: str = "gpt-4o-mini"
+    github_token: str = field(default="", repr=False)
+    llm_provider: str = "ollama"
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "llama3.1"
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_key: str = field(default="", repr=False)
+    openai_model: str = "gpt-4o-mini"
+    llm_timeout_seconds: int = 60
+
+    @property
+    def llm_base_url(self) -> str:
+        """Backward-compatible alias for the configured LLM base URL."""
+        if self.llm_provider == "ollama":
+            return self.ollama_base_url
+        return self.openai_base_url
+
+    @property
+    def llm_model(self) -> str:
+        """Backward-compatible alias for the active provider model."""
+        if self.llm_provider == "ollama":
+            return self.ollama_model
+        return self.openai_model
 
     @classmethod
     def from_env(cls) -> Settings:
-        """Load settings from `REPOGRAPH_*` environment variables."""
+        """Load settings from `REPOGRAPH_*` and LLM environment variables."""
+        provider = (
+            os.getenv("REPOGRAPH_LLM_PROVIDER", "ollama").strip().lower() or "ollama"
+        )
         return cls(
             public_mode=_env_bool("REPOGRAPH_PUBLIC_MODE", False),
             db_path=Path(os.getenv("REPOGRAPH_DB_PATH", ".repograph.db")),
@@ -57,8 +87,25 @@ class Settings:
             max_py_files=_env_int("REPOGRAPH_MAX_PY_FILES", 1500),
             parse_timeout_seconds=_env_int("REPOGRAPH_PARSE_TIMEOUT_SECONDS", 20),
             github_token=os.getenv("GITHUB_TOKEN", "").strip(),
-            llm_base_url=os.getenv("REPOGRAPH_LLM_BASE_URL", "https://api.openai.com/v1"),
-            llm_model=os.getenv("REPOGRAPH_LLM_MODEL", "gpt-4o-mini"),
+            llm_provider=provider,
+            ollama_base_url=_env_first("OLLAMA_BASE_URL", default="http://127.0.0.1:11434"),
+            ollama_model=_env_first("OLLAMA_MODEL", default="llama3.1"),
+            openai_base_url=_env_first(
+                "OPENAI_BASE_URL",
+                "REPOGRAPH_LLM_BASE_URL",
+                default="https://api.openai.com/v1",
+            ),
+            openai_api_key=_env_first(
+                "OPENAI_API_KEY",
+                "REPOGRAPH_LLM_API_KEY",
+                default="",
+            ),
+            openai_model=_env_first(
+                "OPENAI_MODEL",
+                "REPOGRAPH_LLM_MODEL",
+                default="gpt-4o-mini",
+            ),
+            llm_timeout_seconds=_env_int("REPOGRAPH_LLM_TIMEOUT_SECONDS", 60),
         )
 
 

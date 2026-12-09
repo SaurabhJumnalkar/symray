@@ -38,6 +38,17 @@ from repograph.github.url_parser import (
     is_explicit_local_path,
     parse_github_target,
 )
+from repograph.rag import (
+    ByokCredentials,
+    Citation,
+    GraphRetriever,
+    GraphVerificationSnapshot,
+    LLMClient,
+    LLMError,
+    RagStatus,
+    build_grounded_messages,
+    extract_and_verify_citations,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
@@ -128,6 +139,43 @@ class PurgeCacheResponse(BaseModel):
 
     deleted: bool
     entries_removed: int
+
+
+class ByokPayload(BaseModel):
+    """Ephemeral per-request BYOK LLM endpoint configuration."""
+
+    base_url: str
+    api_key: str = Field(default="", repr=False)
+    model: str = ""
+
+
+class AskRequest(BaseModel):
+    """Payload for GraphRAG question answering."""
+
+    question: str = Field(..., min_length=1, max_length=4000)
+    focus_node_id: str | None = None
+    max_hops: int = Field(default=2, ge=0, le=5)
+    max_nodes: int = Field(default=30, ge=1, le=100)
+    byok: ByokPayload | None = None
+
+
+class AskSubgraph(BaseModel):
+    """Bounded subgraph metadata returned alongside an `AskResponse`."""
+
+    node_ids: list[str] = Field(default_factory=list)
+    edge_ids: list[int] = Field(default_factory=list)
+    seed_ids: list[str] = Field(default_factory=list)
+
+
+class AskResponse(BaseModel):
+    """Grounded GraphRAG answer with verified citations and subgraph IDs."""
+
+    answer: str
+    citations: list[Citation] = Field(default_factory=list)
+    subgraph: AskSubgraph
+    provider: str
+    model: str
+    latency_ms: int
 
 
 def _open_store(request: Request) -> GraphStore:
@@ -336,6 +384,7 @@ def create_app(
     db_path: Path | str | None = None,
     settings: Settings | None = None,
     github_client: httpx.Client | None = None,
+    llm_client: httpx.Client | None = None,
 ) -> FastAPI:
     """Create and configure the RepoGraph FastAPI application."""
     resolved_settings = settings or get_settings()
@@ -350,6 +399,7 @@ def create_app(
     application.state.db_path = resolved_db
     application.state.db_lock = threading.Lock()
     application.state.github_client = github_client
+    application.state.llm_client = llm_client
     application.state.snapshot_cache = SnapshotCache(
         resolved_settings.cache_dir,
         ttl_seconds=resolved_settings.cache_ttl_seconds,
@@ -596,6 +646,76 @@ def create_app(
         cache: SnapshotCache = request.app.state.snapshot_cache
         removed = cache.purge(target.owner, target.repo)
         return PurgeCacheResponse(deleted=removed > 0, entries_removed=removed)
+
+    @application.get("/api/rag/status", response_model=RagStatus)
+    def api_rag_status(request: Request) -> RagStatus:
+        app_settings: Settings = request.app.state.settings
+        llm = LLMClient(app_settings, client=request.app.state.llm_client)
+        return llm.check_status()
+
+    @application.post("/api/ask", response_model=AskResponse)
+    def api_ask(payload: AskRequest, request: Request) -> AskResponse:
+        question = payload.question.strip()
+        if not question:
+            raise HTTPException(status_code=400, detail="Question must not be empty.")
+
+        app_settings: Settings = request.app.state.settings
+        llm = LLMClient(app_settings, client=request.app.state.llm_client)
+        byok_creds = (
+            ByokCredentials(
+                base_url=payload.byok.base_url,
+                api_key=payload.byok.api_key,
+                model=payload.byok.model,
+            )
+            if payload.byok is not None
+            else None
+        )
+        try:
+            llm.resolve_target(byok=byok_creds)
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        # Open SQLite strictly to retrieve context and citation snapshot; close before HTTP call.
+        with _open_store(request) as store:
+            node_count, _ = store.counts()
+            if node_count == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No repository is currently indexed. Index a repository first.",
+                )
+            context_pack = GraphRetriever().retrieve(
+                store,
+                question,
+                focus_node_id=payload.focus_node_id,
+                max_hops=payload.max_hops,
+                max_nodes=payload.max_nodes,
+                public_mode=app_settings.public_mode,
+            )
+            snapshot = GraphVerificationSnapshot.from_store(store)
+
+        messages = build_grounded_messages(
+            question,
+            context_pack,
+            focus_node_id=payload.focus_node_id,
+        )
+        try:
+            chat_result = llm.chat(messages, byok=byok_creds)
+        except LLMError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        citations = extract_and_verify_citations(chat_result.answer, snapshot)
+        return AskResponse(
+            answer=chat_result.answer,
+            citations=citations,
+            subgraph=AskSubgraph(
+                node_ids=[n.id for n in context_pack.nodes],
+                edge_ids=[e.id for e in context_pack.edges if e.id is not None],
+                seed_ids=context_pack.seed_ids,
+            ),
+            provider=chat_result.provider,
+            model=chat_result.model,
+            latency_ms=chat_result.latency_ms,
+        )
 
     def _serve_url_swap_shell(owner: str, repo: str) -> FileResponse:
         if owner.lower() in RESERVED_URL_PREFIXES:
