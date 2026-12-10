@@ -368,5 +368,50 @@ def prewarm_command(
         raise typer.Exit(code=1)
 
 
+@app.command("mcp")
+def mcp_command(
+    path: Annotated[
+        Path,
+        typer.Argument(help="Local repository directory to expose over MCP stdio."),
+    ] = Path("."),
+    db: Annotated[
+        Path | None,
+        typer.Option("--db", "-d", help="SQLite database path override."),
+    ] = None,
+    reindex: Annotated[
+        bool,
+        typer.Option("--reindex", help="Force fresh parse before starting the MCP loop."),
+    ] = False,
+) -> None:
+    """Start the lightweight zero-dependency MCP stdio server for AI coding agents."""
+    from symray.mcp.server import configure_stdio_logging, run_stdio_server
+
+    configure_stdio_logging()
+    target_dir = path.resolve()
+    if not target_dir.is_dir():
+        typer.secho(f"Error: directory not found: {path}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    settings = get_settings()
+    db_path = resolve_local_db_path(db_override=db, target_path=target_dir)
+
+    if reindex or not db_path.exists():
+        _index_local_directory(target_dir, db_path, settings)
+
+    def _reindex() -> dict[str, object]:
+        meta, result, node_count, edge_count = _index_local_directory(
+            target_dir, db_path, settings
+        )
+        return {
+            "status": "ok",
+            "repo_name": meta.repo_name,
+            "node_count": node_count,
+            "edge_count": edge_count,
+            "error_count": len(result.errors),
+        }
+
+    run_stdio_server(db_path=db_path, reindex_fn=_reindex)
+
+
 if __name__ == "__main__":
     main()

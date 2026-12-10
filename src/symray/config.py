@@ -181,6 +181,8 @@ class Settings:
     rate_limit_index_per_10m: int = 6
     rate_limit_ask_per_10m: int = 30
     trust_proxy: bool = False
+    enable_remote_mcp: bool = True
+    mcp_rate_limit_per_min: int = 20
     showcase_repos: tuple[ShowcaseRepo, ...] = DEFAULT_SHOWCASE_REPOS
     llm_provider: str = "ollama"
     ollama_base_url: str = "http://127.0.0.1:11434"
@@ -274,6 +276,12 @@ class Settings:
                 "SYMRAY_RATE_LIMIT_ASK_PER_10M", "REPOGRAPH_RATE_LIMIT_ASK_PER_10M", 30
             ),
             trust_proxy=_env_bool("SYMRAY_TRUST_PROXY", "REPOGRAPH_TRUST_PROXY", False),
+            enable_remote_mcp=_env_bool(
+                "SYMRAY_ENABLE_REMOTE_MCP", "REPOGRAPH_ENABLE_REMOTE_MCP", True
+            ),
+            mcp_rate_limit_per_min=_env_int(
+                "SYMRAY_MCP_RATE_LIMIT_PER_MIN", "REPOGRAPH_MCP_RATE_LIMIT_PER_MIN", 20
+            ),
             showcase_repos=parse_showcase_repos(raw_showcase),
             llm_provider=provider,
             ollama_base_url=_env_first("OLLAMA_BASE_URL", default="http://127.0.0.1:11434"),

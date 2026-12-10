@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import tempfile
 import threading
 from collections import defaultdict
@@ -10,16 +11,21 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from symray.api.rate_limit import SlidingWindowRateLimiter, enforce_rate_limit
+from symray.api.rate_limit import (
+    SlidingWindowRateLimiter,
+    enforce_rate_limit,
+    extract_client_ip,
+)
 from symray.config import Settings, get_settings
 from symray.core.analyzer import GraphAnalyzer, SymbolNotFoundError
 from symray.core.models import (
@@ -43,6 +49,7 @@ from symray.github.url_parser import (
     is_explicit_local_path,
     parse_github_target,
 )
+from symray.mcp import ToolExecutionError, get_tool_definitions, handle_jsonrpc_message
 from symray.rag import (
     ByokCredentials,
     Citation,
@@ -59,7 +66,20 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
 FAVICON_SVG = STATIC_DIR / "favicon.svg"
 RESERVED_URL_PREFIXES = frozenset(
-    {"api", "static", "docs", "redoc", "openapi.json", "favicon.ico"}
+    {"api", "static", "docs", "redoc", "openapi.json", "favicon.ico", "mcp"}
+)
+MCP_MAX_BODY_BYTES = 64 * 1024
+MCP_DEMO_NOTICE = (
+    "Remote MCP demo — read-only access to the 3 prewarmed showcase repos. "
+    "For local or private repos, install symray and run: symray mcp ."
+)
+MCP_DEMO_INSTRUCTIONS = (
+    "SymRay Remote MCP Demo (read-only showcase repos: karpathy/nanoGPT, "
+    "expressjs/express, auth0/java-jwt). Run 'symray mcp .' locally for your own repos."
+)
+MCP_SHOWCASE_ONLY_ERROR = (
+    "Remote MCP is a demo limited to showcase repos (nanoGPT, express, java-jwt). "
+    "Run 'symray mcp .' locally for your own repositories."
 )
 
 
@@ -478,12 +498,98 @@ def _index_github_target(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+def _list_warm_showcase_snapshots(
+    cache: SnapshotCache,
+    settings: Settings,
+) -> list[dict[str, str]]:
+    items: list[dict[str, str]] = []
+    for repo_cfg in settings.showcase_repos:
+        latest = cache.find_latest_for_repo(repo_cfg.owner, repo_cfg.repo)
+        if latest is not None:
+            items.append(
+                {
+                    "repo": repo_cfg.full_name,
+                    "snapshot_id": latest.snapshot_id,
+                    "language": repo_cfg.language,
+                }
+            )
+    return items
+
+
+@contextmanager
+def _open_mcp_snapshot_store(
+    request: Request,
+    requested_snapshot_id: str | None,
+) -> Iterator[GraphStore]:
+    """Open a lease-pinned `GraphStore` for remote MCP `tools/call`."""
+    app_settings: Settings = request.app.state.settings
+    cache: SnapshotCache = request.app.state.snapshot_cache
+    requested = (requested_snapshot_id or "").strip()
+
+    if app_settings.public_mode:
+        showcase_slugs = {r.full_name.lower() for r in app_settings.showcase_repos}
+        warm_showcases = _list_warm_showcase_snapshots(cache, app_settings)
+
+        if requested == LOCAL_SNAPSHOT_ID:
+            raise ToolExecutionError(MCP_SHOWCASE_ONLY_ERROR)
+
+        target_id = requested
+        if not target_id:
+            if not warm_showcases:
+                configured = ", ".join(r.full_name for r in app_settings.showcase_repos)
+                raise ToolExecutionError(
+                    "No showcase snapshots are currently cached (list_snapshots: []). "
+                    f"Configured showcase repos: {configured}. "
+                    "Run 'symray mcp .' locally for your own repositories."
+                )
+            target_id = warm_showcases[0]["snapshot_id"]
+
+        with cache.acquire_snapshot(target_id) as snap:
+            if snap is None:
+                hint = (
+                    ", ".join(f"{item['repo']}={item['snapshot_id']}" for item in warm_showcases)
+                    or "none"
+                )
+                raise ToolExecutionError(
+                    f"Snapshot not found or expired: {target_id}. "
+                    f"Available showcase snapshots (list_snapshots): {hint}."
+                )
+            slug = f"{snap.owner}/{snap.repo}".lower()
+            if slug not in showcase_slugs:
+                raise ToolExecutionError(MCP_SHOWCASE_ONLY_ERROR)
+            with GraphStore(snap.db_file) as store:
+                yield store
+        return
+
+    if requested and requested != LOCAL_SNAPSHOT_ID:
+        with cache.acquire_snapshot(requested) as snap:
+            if snap is None:
+                raise ToolExecutionError(f"Snapshot not found or expired: {requested}")
+            with GraphStore(snap.db_file) as store:
+                yield store
+        return
+
+    if not requested:
+        active_id: str = request.app.state.active_snapshot_id
+        if active_id and active_id != LOCAL_SNAPSHOT_ID:
+            with cache.acquire_snapshot(active_id) as snap:
+                if snap is not None:
+                    with GraphStore(snap.db_file) as store:
+                        yield store
+                    return
+            request.app.state.active_snapshot_id = LOCAL_SNAPSHOT_ID
+
+    with _open_store(request) as store:
+        yield store
+
+
 def create_app(
     db_path: Path | str | None = None,
     settings: Settings | None = None,
     github_client: httpx.Client | None = None,
     llm_client: httpx.Client | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
+    mcp_rate_limiter: SlidingWindowRateLimiter | None = None,
 ) -> FastAPI:
     """Create and configure the SymRay FastAPI application."""
     resolved_settings = settings or get_settings()
@@ -502,6 +608,9 @@ def create_app(
     application.state.llm_client = llm_client
     application.state.rate_limiter = rate_limiter or SlidingWindowRateLimiter(
         window_seconds=resolved_settings.rate_limit_window_seconds
+    )
+    application.state.mcp_rate_limiter = mcp_rate_limiter or SlidingWindowRateLimiter(
+        window_seconds=60
     )
     application.state.snapshot_cache = SnapshotCache(
         resolved_settings.cache_dir,
@@ -903,6 +1012,129 @@ def create_app(
             provider=chat_result.provider,
             model=chat_result.model,
             latency_ms=chat_result.latency_ms,
+        )
+
+    @application.get("/mcp")
+    def mcp_discovery(request: Request) -> dict[str, Any]:
+        app_settings: Settings = request.app.state.settings
+        if not app_settings.enable_remote_mcp:
+            raise HTTPException(
+                status_code=503,
+                detail="Remote MCP is disabled. Install symray and run 'symray mcp .' locally.",
+            )
+        tool_names = [tool["name"] for tool in get_tool_definitions(include_reindex=False)]
+        if app_settings.public_mode:
+            cache: SnapshotCache = request.app.state.snapshot_cache
+            return {
+                "name": "symray",
+                "protocol": "mcp",
+                "transport": "streamable-http",
+                "endpoint": "/mcp",
+                "mode": "demo",
+                "notice": MCP_DEMO_NOTICE,
+                "showcase_snapshots": _list_warm_showcase_snapshots(cache, app_settings),
+                "tools": tool_names,
+            }
+        return {
+            "name": "symray",
+            "protocol": "mcp",
+            "transport": "streamable-http",
+            "endpoint": "/mcp",
+            "mode": "local",
+            "tools": tool_names,
+        }
+
+    @application.post("/mcp")
+    async def mcp_endpoint(
+        request: Request,
+        snapshot_id: Annotated[str | None, Query()] = None,
+    ) -> Response:
+        app_settings: Settings = request.app.state.settings
+        if not app_settings.enable_remote_mcp:
+            raise HTTPException(
+                status_code=503,
+                detail="Remote MCP is disabled. Install symray and run 'symray mcp .' locally.",
+            )
+
+        if app_settings.effective_rate_limit_enabled and app_settings.mcp_rate_limit_per_min > 0:
+            mcp_limiter: SlidingWindowRateLimiter = request.app.state.mcp_rate_limiter
+            client_ip = extract_client_ip(request, trust_proxy=app_settings.trust_proxy)
+            decision = mcp_limiter.check_and_consume(
+                "mcp", client_ip, app_settings.mcp_rate_limit_per_min
+            )
+            if not decision.allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail=(
+                        "Rate limit exceeded for remote MCP requests. Please wait and try again."
+                    ),
+                    headers={"Retry-After": str(decision.retry_after_seconds)},
+                )
+
+        content_length_raw = request.headers.get("content-length")
+        if content_length_raw:
+            try:
+                if int(content_length_raw) > MCP_MAX_BODY_BYTES:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="MCP request body exceeds 64 KB limit.",
+                    )
+            except ValueError:
+                pass
+
+        raw_body = await request.body()
+        if len(raw_body) > MCP_MAX_BODY_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="MCP request body exceeds 64 KB limit.",
+            )
+
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            err_body = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Parse error: invalid JSON."},
+                },
+                separators=(",", ":"),
+            )
+            return Response(content=err_body, media_type="application/json")
+
+        resolved_snapshot_id = (snapshot_id or "").strip() or None
+        sanitized_payload = payload
+        if isinstance(payload, dict) and payload.get("method") == "tools/call":
+            params = payload.get("params")
+            if isinstance(params, dict):
+                args = params.get("arguments")
+                if isinstance(args, dict) and "snapshot_id" in args:
+                    if resolved_snapshot_id is None and isinstance(args["snapshot_id"], str):
+                        resolved_snapshot_id = args["snapshot_id"].strip() or None
+                    clean_args = {k: v for k, v in args.items() if k != "snapshot_id"}
+                    sanitized_payload = {
+                        **payload,
+                        "params": {**params, "arguments": clean_args},
+                    }
+
+        instructions = MCP_DEMO_INSTRUCTIONS if app_settings.public_mode else None
+
+        def _dispatch() -> tuple[dict[str, Any] | None, bool]:
+            return handle_jsonrpc_message(
+                sanitized_payload,
+                store_factory=lambda: _open_mcp_snapshot_store(request, resolved_snapshot_id),
+                public_mode=app_settings.public_mode,
+                reindex_fn=None,
+                instructions=instructions,
+                compact_json=True,
+            )
+
+        resp, is_notification = await run_in_threadpool(_dispatch)
+        if is_notification or resp is None:
+            return Response(status_code=202)
+        return Response(
+            content=json.dumps(resp, separators=(",", ":")),
+            media_type="application/json",
         )
 
     def _serve_url_swap_shell(owner: str, repo: str) -> FileResponse:
