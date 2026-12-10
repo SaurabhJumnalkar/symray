@@ -37,7 +37,7 @@
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=15" />
+  <link rel="stylesheet" href="/static/styles.css?v=16" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -122,6 +122,7 @@
           </button>
           <div id="export-dropdown" class="dropdown-menu" role="menu" hidden>
             <button id="export-svg-btn" class="dropdown-item" type="button" role="menuitem">Download SVG</button>
+            <button id="export-png-btn" class="dropdown-item" type="button" role="menuitem">Download PNG</button>
             <button id="export-mmd-btn" class="dropdown-item" type="button" role="menuitem">Download Mermaid (.mmd)</button>
             <button id="copy-share-btn" class="dropdown-item" type="button" role="menuitem">Copy share link</button>
           </div>
@@ -430,7 +431,10 @@
                 <h2 class="section-title">PR Blast Radius</h2>
                 <button type="button" class="info-badge" data-info-key="pr-impact" aria-label="About PR Blast Radius">i</button>
               </span>
-              <button id="clear-pr-impact-btn" class="ghost-btn btn-xs" type="button">Clear</button>
+              <div class="section-actions">
+                <button id="copy-pr-md-btn" class="ghost-btn btn-xs" type="button" title="Copy GitHub PR Markdown report">Copy PR Markdown</button>
+                <button id="clear-pr-impact-btn" class="ghost-btn btn-xs" type="button">Clear</button>
+              </div>
             </div>
             <div id="pr-impact-summary" class="pr-impact-summary"></div>
             <div class="pr-subblock">
@@ -460,7 +464,10 @@
                 <h2 class="section-title">Blast radius</h2>
                 <button type="button" class="info-badge" data-info-key="blast-radius" aria-label="About Blast radius">i</button>
               </span>
-              <span id="impact-count-badge" class="metric-pill mono tabular">0</span>
+              <div class="section-actions">
+                <button id="copy-impact-md-btn" class="ghost-btn btn-xs" type="button" disabled title="Copy Blast Radius Markdown report">Copy Impact Markdown</button>
+                <span id="impact-count-badge" class="metric-pill mono tabular">0</span>
+              </div>
             </div>
             <div id="inspector-impact-list" class="dense-list">
               <p class="muted-note">Upstream callers appear here when a symbol is selected.</p>
@@ -752,6 +759,6 @@
   <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
 
   <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js?v=15"></script>
+  <script src="/static/app.js?v=16"></script>
 </body>
 </html>

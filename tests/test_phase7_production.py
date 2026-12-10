@@ -585,8 +585,11 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     assert 'id="showcase-chips"' in html
     assert 'id="showcase-local-link"' in html
     assert "https://github.com/SaurabhJumnalkar/symray#local-cli" in html
-    assert "/static/styles.css?v=15" in html
-    assert "/static/app.js?v=15" in html
+    assert "/static/styles.css?v=16" in html
+    assert "/static/app.js?v=16" in html
+    assert 'id="export-png-btn"' in html
+    assert 'id="copy-pr-md-btn"' in html
+    assert 'id="copy-impact-md-btn"' in html
 
     css = client.get("/static/styles.css").text
     assert ".showcase-bar" in css
@@ -595,6 +598,7 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     assert ".node-label.is-label-hidden" in css
     assert ".symbol-card-doc.is-clamped" in css
     assert ".doc-toggle-btn" in css
+    assert ".section-actions" in css
 
     js = client.get("/static/app.js").text
     assert "snapshotId" in js
@@ -611,6 +615,10 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     assert "velocityDecay(0.58).alphaDecay(0.04).alphaMin(0.0025)" in js
     assert "easeCubicOut" in js
     assert "formatDocstring" in js
+    assert "exportPng" in js
+    assert "symray-graph.png" in js
+    assert "copyPrMarkdown" in js
+    assert "copyImpactMarkdown" in js
 
     repo_root = Path(__file__).resolve().parent.parent
     dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")

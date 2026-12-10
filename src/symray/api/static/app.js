@@ -50,6 +50,7 @@
 
     selectedNodeId: null,
     pinnedNodeIds: new Set(),
+    impactData: null,
     impactNodeIds: new Set(),
     impactEdgeIds: new Set(),
     prResult: null,
@@ -116,6 +117,7 @@
     exportMenuBtn: document.getElementById("export-menu-btn"),
     exportDropdown: document.getElementById("export-dropdown"),
     exportSvgBtn: document.getElementById("export-svg-btn"),
+    exportPngBtn: document.getElementById("export-png-btn"),
     exportMmdBtn: document.getElementById("export-mmd-btn"),
     copyShareBtn: document.getElementById("copy-share-btn"),
     purgeCacheWrap: document.getElementById("purge-cache-wrap"),
@@ -148,12 +150,14 @@
     statusToast: document.getElementById("status-toast"),
 
     prImpactSection: document.getElementById("pr-impact-section"),
+    copyPrMdBtn: document.getElementById("copy-pr-md-btn"),
     clearPrImpactBtn: document.getElementById("clear-pr-impact-btn"),
     prImpactSummary: document.getElementById("pr-impact-summary"),
     prChangedList: document.getElementById("pr-changed-list"),
     prBlastList: document.getElementById("pr-blast-list"),
     prTestsList: document.getElementById("pr-tests-list"),
     inspectorCard: document.getElementById("inspector-symbol-card"),
+    copyImpactMdBtn: document.getElementById("copy-impact-md-btn"),
     impactCountBadge: document.getElementById("impact-count-badge"),
     impactList: document.getElementById("inspector-impact-list"),
     testsCountBadge: document.getElementById("tests-count-badge"),
@@ -2464,7 +2468,9 @@
       });
       if (!res.ok) {
         const errPayload = await res.json().catch(() => ({}));
+        state.impactData = null;
         state.impactNodeIds.clear();
+        if (els.copyImpactMdBtn) els.copyImpactMdBtn.disabled = true;
         renderImpactLists([], [], {});
         applyGraphHighlights();
         if (!handleExpiredSnapshot(res, errPayload.detail)) {
@@ -2473,12 +2479,16 @@
         return;
       }
       const impact = await res.json();
+      state.impactData = impact;
       state.impactNodeIds = new Set((impact.affected_nodes || []).map((n) => n.id));
+      if (els.copyImpactMdBtn) els.copyImpactMdBtn.disabled = false;
       renderImpactLists(impact.affected_nodes || [], impact.affected_tests || [], impact.depth_map || {});
       applyGraphHighlights();
     } catch (err) {
       if (err.name !== "AbortError") {
+        state.impactData = null;
         state.impactNodeIds.clear();
+        if (els.copyImpactMdBtn) els.copyImpactMdBtn.disabled = true;
         applyGraphHighlights();
       }
     }
@@ -2864,7 +2874,9 @@
     state.selectedNodeId = null;
     state.pinnedNodeIds.clear();
     state.ragFocusEnabled = true;
+    state.impactData = null;
     state.impactNodeIds.clear();
+    if (els.copyImpactMdBtn) els.copyImpactMdBtn.disabled = true;
     state.pathNodeIds.clear();
     state.pathEdgeIds.clear();
     state.cycleFileSet.clear();
@@ -3410,11 +3422,180 @@
   }
 
   /* ------------------------------------------------------------------------
-     Exports: Crisp SVG, Mermaid (.mmd), Copy Share Link
+     Exports: Crisp SVG, High-DPI PNG, Mermaid (.mmd), Share Link & Markdown
      ------------------------------------------------------------------------ */
 
+  async function copyTextToClipboard(text, successMessage, failMessage = "Could not copy to clipboard.") {
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(successMessage);
+      return true;
+    } catch (_err) {
+      try {
+        const tmp = document.createElement("textarea");
+        tmp.value = text;
+        tmp.setAttribute("readonly", "readonly");
+        tmp.style.position = "fixed";
+        tmp.style.left = "-9999px";
+        document.body.appendChild(tmp);
+        tmp.select();
+        const ok = document.execCommand("copy");
+        tmp.remove();
+        if (ok) {
+          showToast(successMessage);
+          return true;
+        }
+      } catch (_fallbackErr) {
+        // handled below
+      }
+      showToast(failMessage, true);
+      return false;
+    }
+  }
+
+  function formatCappedMarkdownList(items, formatter, cap = 15, emptyText = "- None") {
+    if (!items || items.length === 0) return emptyText;
+    const lines = items.slice(0, cap).map(formatter);
+    if (items.length > cap) {
+      lines.push(`- ...and ${items.length - cap} more`);
+    }
+    return lines.join("\n");
+  }
+
+  async function copyPrMarkdown() {
+    const result = state.prResult;
+    if (!result) {
+      showToast("Analyze a pull request first.", true);
+      return;
+    }
+
+    const pr = result.pr_meta || {};
+    const changedFiles = result.changed_files || [];
+    const blast = result.blast_radius || [];
+    const tests = result.affected_tests || [];
+    const cycles = result.new_cycles || [];
+    const depthMap = result.depth_map || {};
+
+    const riskLevel =
+      blast.length >= 15 || cycles.length > 0 ? "High" : blast.length >= 5 ? "Medium" : "Low";
+
+    const repoSlug =
+      pr.owner && pr.repo
+        ? `${pr.owner}/${pr.repo}`
+        : (result.repo_meta && result.repo_meta.repo_name) || "Repository";
+    const prRef = pr.html_url
+      ? `[#${pr.number || "?"} — ${pr.title || "Pull Request"}](${pr.html_url})`
+      : pr.number
+        ? `#${pr.number} — ${pr.title || "Pull Request"}`
+        : pr.title || "Pull Request";
+
+    const testFiles = Array.from(new Set(tests.map((t) => t.file_path).filter(Boolean)));
+
+    const md = [
+      "### SymRay PR Impact Report",
+      "",
+      `**Repository:** \`${repoSlug}\` · **PR:** ${prRef}`,
+      "",
+      "| Metric | Value |",
+      "| --- | ---: |",
+      `| Changed Files | ${changedFiles.length} |`,
+      `| Impacted Symbols | ${blast.length} |`,
+      `| Affected Tests | ${tests.length} |`,
+      `| Risk Level | ${riskLevel} |`,
+      "",
+      "**Top Impacted Callers**",
+      formatCappedMarkdownList(
+        blast,
+        (node) => `- \`${node.id}\` (d${depthMap[node.id] ?? 1})`
+      ),
+      "",
+      "**Affected Test Files**",
+      formatCappedMarkdownList(testFiles, (filePath) => `- \`${filePath}\``),
+      "",
+      "*Generated deterministically by [SymRay](https://symray.up.railway.app)*",
+    ].join("\n");
+
+    await copyTextToClipboard(md, "Copied PR impact Markdown to clipboard.");
+  }
+
+  function computeLocalDownstreamCallees(targetId, maxDepth = 3) {
+    const outgoing = new Map();
+    state.rawEdges.forEach((edge) => {
+      if (edge.kind !== "calls" && edge.kind !== "imports") return;
+      if (edge.source_id === edge.target_id) return;
+      if (!outgoing.has(edge.source_id)) outgoing.set(edge.source_id, []);
+      outgoing.get(edge.source_id).push(edge.target_id);
+    });
+
+    const visited = new Map();
+    const queue = [{ id: targetId, depth: 0 }];
+    while (queue.length > 0) {
+      const { id, depth } = queue.shift();
+      if (depth >= maxDepth) continue;
+      const neighbors = outgoing.get(id) || [];
+      for (let i = 0; i < neighbors.length; i += 1) {
+        const nxt = neighbors[i];
+        if (nxt === targetId || visited.has(nxt)) continue;
+        visited.set(nxt, depth + 1);
+        queue.push({ id: nxt, depth: depth + 1 });
+      }
+    }
+
+    return Array.from(visited.entries())
+      .map(([id, depth]) => ({ id, depth, node: state.nodesById.get(id) || null }))
+      .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id));
+  }
+
+  async function copyImpactMarkdown() {
+    if (!state.selectedNodeId || !state.impactData) {
+      showToast("Select a symbol first to copy its impact report.", true);
+      return;
+    }
+
+    const impact = state.impactData;
+    const target = impact.target || state.nodesById.get(state.selectedNodeId);
+    const targetId = (target && target.id) || state.selectedNodeId;
+    const targetLoc = target ? `${target.file_path}:${target.start_line}-${target.end_line}` : "";
+    const upstream = impact.affected_nodes || [];
+    const tests = impact.affected_tests || [];
+    const depthMap = impact.depth_map || {};
+    const observedDepth = Object.values(depthMap).reduce(
+      (maxD, val) => Math.max(maxD, Number(val) || 0),
+      0
+    );
+    const downstream = computeLocalDownstreamCallees(targetId, Math.max(2, observedDepth || 2));
+
+    const md = [
+      "### SymRay Blast Radius Report",
+      "",
+      `**Target:** \`${targetId}\`${targetLoc ? ` (\`${targetLoc}\`)` : ""} · **Depth:** ${observedDepth || 1}`,
+      "",
+      "| Metric | Count |",
+      "| --- | ---: |",
+      `| Upstream Callers | ${upstream.length} |`,
+      `| Downstream Callees | ${downstream.length} |`,
+      `| Affected Tests | ${tests.length} |`,
+      "",
+      "**Upstream Callers**",
+      formatCappedMarkdownList(
+        upstream,
+        (node) => `- \`${node.id}\` (d${depthMap[node.id] ?? 1})`
+      ),
+      "",
+      "**Downstream Callees**",
+      formatCappedMarkdownList(downstream, (item) => `- \`${item.id}\` (d${item.depth})`),
+      "",
+      "**Affected Tests**",
+      formatCappedMarkdownList(tests, (t) => `- \`${t.id}\``),
+      "",
+      "*Generated deterministically by [SymRay](https://symray.up.railway.app)*",
+    ].join("\n");
+
+    await copyTextToClipboard(md, "Copied blast radius Markdown to clipboard.");
+  }
+
   function triggerDownload(filename, content, mimeType) {
-    const blob = new Blob([content], { type: mimeType });
+    const blob = content instanceof Blob ? content : new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -3425,26 +3606,27 @@
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  function exportSvg() {
+  function buildExportSvgDocument(extraBottomPad = 0) {
     if (!els.graphSvg || !state.viewportGroup || state.visibleNodes.length === 0) {
       showToast("No visible graph to export.", true);
-      return;
+      return null;
     }
 
     const bbox = state.viewportGroup.node().getBBox();
     if (!bbox || bbox.width <= 0 || bbox.height <= 0) {
       showToast("Graph layout has no bounds to export.", true);
-      return;
+      return null;
     }
 
     const pad = 36;
     const vbX = Math.floor(bbox.x - pad);
     const vbY = Math.floor(bbox.y - pad);
     const vbW = Math.ceil(bbox.width + pad * 2);
-    const vbH = Math.ceil(bbox.height + pad * 2);
+    const vbH = Math.ceil(bbox.height + pad * 2 + extraBottomPad);
 
     const canvasBg = cssVar("--canvas-bg", "#FFFFFF");
     const textPrimary = cssVar("--text-primary", "#18181B");
+    const textMuted = cssVar("--text-muted", "#6B7280");
     const edgeResting = cssVar("--edge-resting", "#94A3B8");
     const borderMuted = cssVar("--border", "#E5E7EB");
     const surfaceBg = cssVar("--surface-bg", "#FFFFFF");
@@ -3461,6 +3643,15 @@
       "arrow-dim": borderMuted,
     };
 
+    const origCircles = Array.from(els.graphSvg.querySelectorAll(".graph-node circle"));
+    const liveCircleColors = origCircles.map((el) => {
+      const computed = window.getComputedStyle(el);
+      return {
+        fill: computed.fill || el.getAttribute("fill") || colorFile,
+        stroke: computed.stroke || canvasBg,
+      };
+    });
+
     const clone = els.graphSvg.cloneNode(true);
     clone.setAttribute("xmlns", "http://www.w3.org/2000/svg");
     clone.setAttribute("viewBox", `${vbX} ${vbY} ${vbW} ${vbH}`);
@@ -3468,7 +3659,6 @@
     clone.setAttribute("height", String(vbH));
     clone.removeAttribute("class");
 
-    // Resolve marker arrow colors explicitly inside <defs>
     clone.querySelectorAll("marker").forEach((marker) => {
       const resolved = markerColorMap[marker.id] || edgeResting;
       marker.querySelectorAll("path").forEach((p) => {
@@ -3476,12 +3666,10 @@
       });
     });
 
-    // Strip hit-target paths and reset zoom transform so exported viewBox frames everything cleanly
     clone.querySelectorAll(".graph-edge-hit").forEach((el) => el.remove());
     const cloneViewport = clone.querySelector(".graph-viewport");
     if (cloneViewport) cloneViewport.removeAttribute("transform");
 
-    // Inline computed strokes, fills, opacities, and fonts
     clone.querySelectorAll(".graph-edge").forEach((edgeEl) => {
       const isPath = edgeEl.classList.contains("is-path");
       const isBlast = edgeEl.classList.contains("is-blast");
@@ -3503,6 +3691,7 @@
       }
     });
 
+    let circleIdx = 0;
     clone.querySelectorAll(".graph-node").forEach((nodeEl) => {
       if (nodeEl.classList.contains("is-dimmed")) {
         nodeEl.setAttribute("opacity", "0.14");
@@ -3513,6 +3702,12 @@
       const isRag = nodeEl.classList.contains("is-rag");
 
       nodeEl.querySelectorAll("circle").forEach((circle) => {
+        const live = liveCircleColors[circleIdx] || {};
+        circleIdx += 1;
+        const fill = circle.getAttribute("fill") || "";
+        if (!fill || fill.startsWith("var(")) {
+          circle.setAttribute("fill", live.fill || colorFile);
+        }
         const stroke = isPath
           ? colorPath
           : isBlast
@@ -3535,12 +3730,16 @@
         rect.setAttribute("stroke-dasharray", "4 2");
       });
       nodeEl.querySelectorAll("text").forEach((txt) => {
+        if (txt.classList.contains("is-label-hidden")) {
+          txt.remove();
+          return;
+        }
         txt.setAttribute("fill", textPrimary);
         txt.setAttribute("stroke", canvasBg);
         txt.setAttribute("stroke-width", "3");
         txt.setAttribute("paint-order", "stroke");
         txt.setAttribute("stroke-linejoin", "round");
-        txt.setAttribute("font-family", "Inter, -apple-system, sans-serif");
+        txt.setAttribute("font-family", "Inter, -apple-system, BlinkMacSystemFont, sans-serif");
         if (!txt.getAttribute("font-size") && !txt.style.fontSize) {
           txt.setAttribute("font-size", "11px");
         }
@@ -3557,9 +3756,74 @@
 
     const serializer = new XMLSerializer();
     const svgText = '<?xml version="1.0" encoding="UTF-8"?>\n' + serializer.serializeToString(clone);
-    triggerDownload(`${getExportPrefix()}.svg`, svgText, "image/svg+xml;charset=utf-8");
+    return { svgText, vbW, vbH, canvasBg, textMuted };
+  }
+
+  function exportSvg() {
+    const doc = buildExportSvgDocument(0);
+    if (!doc) return;
+    triggerDownload(`${getExportPrefix()}.svg`, doc.svgText, "image/svg+xml;charset=utf-8");
     setExportMenuOpen(false);
     showToast("Downloaded SVG export.");
+  }
+
+  function exportPng() {
+    const doc = buildExportSvgDocument(24);
+    if (!doc) return;
+
+    const scale = 2;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(doc.vbW * scale));
+    canvas.height = Math.max(1, Math.round(doc.vbH * scale));
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      showToast("Canvas PNG export is unsupported in this browser.", true);
+      return;
+    }
+
+    const svgBlob = new Blob([doc.svgText], { type: "image/svg+xml;charset=utf-8" });
+    const svgUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+
+    img.onload = () => {
+      try {
+        ctx.save();
+        ctx.scale(scale, scale);
+        ctx.fillStyle = doc.canvasBg;
+        ctx.fillRect(0, 0, doc.vbW, doc.vbH);
+        ctx.drawImage(img, 0, 0, doc.vbW, doc.vbH);
+
+        // Subtle SymRay bottom-right watermark
+        ctx.font = '600 11px "Inter", -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        ctx.fillStyle = doc.textMuted;
+        ctx.globalAlpha = 0.72;
+        ctx.fillText("SymRay", doc.vbW - 14, doc.vbH - 10);
+        ctx.restore();
+
+        canvas.toBlob((pngBlob) => {
+          URL.revokeObjectURL(svgUrl);
+          if (!pngBlob) {
+            showToast("Failed to encode PNG export.", true);
+            return;
+          }
+          triggerDownload("symray-graph.png", pngBlob, "image/png");
+          setExportMenuOpen(false);
+          showToast("Downloaded PNG export.");
+        }, "image/png");
+      } catch (_err) {
+        URL.revokeObjectURL(svgUrl);
+        showToast("Failed to render PNG export.", true);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(svgUrl);
+      showToast("Failed to rasterize graph SVG.", true);
+    };
+
+    img.src = svgUrl;
   }
 
   function exportMermaid() {
@@ -3594,19 +3858,11 @@
   }
 
   async function copyShareLink() {
-    const url = window.location.href;
-    try {
-      await navigator.clipboard.writeText(url);
-      showToast("Share link copied to clipboard.");
-    } catch (_err) {
-      const tmp = document.createElement("input");
-      tmp.value = url;
-      document.body.appendChild(tmp);
-      tmp.select();
-      document.execCommand("copy");
-      tmp.remove();
-      showToast("Share link copied to clipboard.");
-    }
+    await copyTextToClipboard(
+      window.location.href,
+      "Share link copied to clipboard.",
+      "Could not copy share link."
+    );
     setExportMenuOpen(false);
   }
 
@@ -3816,8 +4072,11 @@
     }
 
     if (els.exportSvgBtn) els.exportSvgBtn.addEventListener("click", exportSvg);
+    if (els.exportPngBtn) els.exportPngBtn.addEventListener("click", exportPng);
     if (els.exportMmdBtn) els.exportMmdBtn.addEventListener("click", exportMermaid);
     if (els.copyShareBtn) els.copyShareBtn.addEventListener("click", copyShareLink);
+    if (els.copyPrMdBtn) els.copyPrMdBtn.addEventListener("click", copyPrMarkdown);
+    if (els.copyImpactMdBtn) els.copyImpactMdBtn.addEventListener("click", copyImpactMarkdown);
     if (els.purgeCacheBtn) els.purgeCacheBtn.addEventListener("click", handlePurgeCache);
     if (els.clearPrImpactBtn) {
       els.clearPrImpactBtn.addEventListener("click", () => clearPrImpact(true));

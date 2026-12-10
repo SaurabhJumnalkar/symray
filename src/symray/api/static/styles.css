@@ -1058,6 +1058,13 @@ body.is-resizing .drawer-right {
   gap: 8px;
 }
 
+.section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .section-title {
   margin: 0;
   font-size: 12.5px;
