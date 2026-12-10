@@ -26,7 +26,7 @@ class PrMeta(BaseModel):
 
 
 class PrChangedFile(BaseModel):
-    """Changed Python file within a pull request and its matched graph node count."""
+    """Changed source file within a pull request and its matched graph node count."""
 
     filename: str
     status: str
@@ -64,7 +64,7 @@ def analyze_pr_impact(
     max_depth: int = 5,
     snapshot_id: str = "local",
 ) -> PrImpactResult:
-    """Map PR changed Python files to indexed nodes and aggregate upstream blast radius."""
+    """Map PR changed source files to indexed nodes and aggregate upstream blast radius."""
     meta = store.get_meta()
     node_count, edge_count = store.counts()
     analyzer = GraphAnalyzer(store)

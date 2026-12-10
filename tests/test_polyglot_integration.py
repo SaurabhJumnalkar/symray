@@ -380,3 +380,92 @@ def test_graphrag_retrieval_and_multilang_citations_with_java_overloads(tmp_path
     assert java_cits[f"{user_svc}:28"].node_id == f"{user_svc}::UserService.find(String,boolean)"
     assert java_cits[f"{user_svc}::UserService.missing(String[])"].verified is False
     assert java_cits["com/acme/Ghost.java:10"].verified is False
+
+
+def test_five_language_polyglot_api_health_blast_radius_and_mcp_overview(tmp_path: Path) -> None:
+    import json
+    import shutil
+
+    repo = tmp_path / "five_lang_repo"
+    shutil.copytree(POLYGLOT_REPO, repo)
+
+    # Add Go service + test
+    (repo / "go_svc").mkdir()
+    (repo / "go.mod").write_text("module example.com/five\n", encoding="utf-8")
+    (repo / "go_svc" / "calc.go").write_text(
+        "package go_svc\n"
+        "\n"
+        "func Compute(x int) int {\n"
+        "    if x > 0 {\n"
+        "        return x * 2\n"
+        "    }\n"
+        "    return 0\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (repo / "go_svc" / "calc_test.go").write_text(
+        "package go_svc\n"
+        "import \"testing\"\n"
+        "func TestCompute(t *testing.T) { _ = Compute(3) }\n",
+        encoding="utf-8",
+    )
+
+    # Add Rust crate + test
+    (repo / "rs_svc" / "src").mkdir(parents=True)
+    (repo / "rs_svc" / "src" / "lib.rs").write_text(
+        "pub struct Worker;\n"
+        "impl Worker {\n"
+        "    pub fn work(&self) -> i32 { 7 }\n"
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    use super::*;\n"
+        "    #[test]\n"
+        "    fn test_work() { let _ = Worker.work(); }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    db_path = tmp_path / "five.db"
+    settings = Settings(public_mode=False, db_path=db_path, cache_dir=tmp_path / "cache")
+    app = create_app(db_path=db_path, settings=settings)
+    client = TestClient(app)
+
+    idx_res = client.post("/api/index", json={"path": str(repo)})
+    assert idx_res.status_code == 200, idx_res.text
+
+    graph = client.get("/api/graph").json()
+    languages = {n["language"] for n in graph["nodes"]}
+    assert {"python", "typescript", "java", "go", "rust"}.issubset(languages)
+
+    health = client.get("/api/health").json()
+    assert health["summary"]["total_nodes"] == len(graph["nodes"])
+
+    go_impact = client.get("/api/impact/go_svc/calc.go::Compute").json()
+    assert any(t["id"] == "go_svc/calc_test.go::TestCompute" for t in go_impact["affected_tests"])
+
+    rs_impact = client.get("/api/impact/rs_svc/src/lib.rs::Worker.work").json()
+    assert any(
+        t["id"] == "rs_svc/src/lib.rs::tests::test_work" for t in rs_impact["affected_tests"]
+    )
+
+    mcp_res = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "repo_overview", "arguments": {}},
+        },
+    )
+    assert mcp_res.status_code == 200
+    overview = json.loads(mcp_res.json()["result"]["content"][0]["text"])
+    assert {"python", "typescript", "java", "go", "rust"}.issubset(set(overview["languages"]))
+
+    # Confirm Go and Rust filter metadata is shipped in the UI assets
+    js = client.get("/static/app.js").text
+    css = client.get("/static/styles.css").text
+    assert 'go: { badge: "GO", label: "Go" }' in js
+    assert 'rust: { badge: "RS", label: "Rust" }' in js
+    assert '.lang-badge[data-lang="go"]' in css
+    assert '.lang-badge[data-lang="rust"]' in css

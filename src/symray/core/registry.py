@@ -6,11 +6,13 @@ import os
 from collections import defaultdict
 from pathlib import Path
 
+from symray.core.go_parser import GoParser
 from symray.core.java_parser import JavaParser
 from symray.core.js_ts_parser import JavaScriptTypeScriptParser
 from symray.core.models import DependencyEdge, ParseError, ParseResult, SymbolNode
 from symray.core.parser_base import IGNORED_DIRS, LanguageParser
 from symray.core.python_parser import PythonAstParser
+from symray.core.rust_parser import RustParser
 
 SUPPORTED_EXTENSIONS: tuple[str, ...] = (
     ".py",
@@ -21,6 +23,8 @@ SUPPORTED_EXTENSIONS: tuple[str, ...] = (
     ".ts",
     ".tsx",
     ".java",
+    ".go",
+    ".rs",
 )
 
 
@@ -32,6 +36,8 @@ class ParserRegistry:
             PythonAstParser(),
             JavaScriptTypeScriptParser(),
             JavaParser(),
+            GoParser(),
+            RustParser(),
         ]
         self._by_ext: dict[str, LanguageParser] = {}
         for parser in self._parsers:

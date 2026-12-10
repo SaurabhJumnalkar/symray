@@ -204,7 +204,7 @@
   const FEATURE_INFO = {
     analyze: {
       title: "Repository Analyzer",
-      what: "Indexes local repositories (Python, JS/TS, Java) or public GitHub URLs (repo, tree/branch/subdir, or pull requests) into a dependency graph.",
+      what: "Indexes local repositories (Python, JS/TS, Java, Go, Rust) or public GitHub URLs (repo, tree/branch/subdir, or pull requests) into a dependency graph.",
       how: "Paste a local path, GitHub URL, or owner/repo shorthand above, or swap github.com for this host in your browser URL.",
       example: "https://github.com/psf/requests",
     },
@@ -391,6 +391,8 @@
     typescript: { badge: "TS", label: "TypeScript" },
     javascript: { badge: "JS", label: "JavaScript" },
     java: { badge: "JAVA", label: "Java" },
+    go: { badge: "GO", label: "Go" },
+    rust: { badge: "RS", label: "Rust" },
   };
 
   function normalizeLang(lang) {
@@ -417,7 +419,7 @@
   }
 
   function syncAvailableLanguages(resetFilters = false) {
-    const order = ["python", "typescript", "javascript", "java"];
+    const order = ["python", "typescript", "javascript", "java", "go", "rust"];
     const found = new Set(state.rawNodes.map((n) => normalizeLang(n.language)));
     state.availableLanguages = Array.from(found).sort((a, b) => {
       const ia = order.indexOf(a);

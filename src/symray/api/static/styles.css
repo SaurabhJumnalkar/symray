@@ -47,6 +47,12 @@
   --color-path: #7C3AED;
   --tint-path: rgba(124, 58, 237, 0.11);
 
+  --color-go: #0284C7;
+  --tint-go: rgba(2, 132, 199, 0.11);
+
+  --color-rust: #C2410C;
+  --tint-rust: rgba(194, 65, 12, 0.11);
+
   --glass-bg: rgba(255, 255, 255, 0.86);
   --shadow-sm: 0 1px 2px rgba(24, 24, 27, 0.05);
   --shadow-md: 0 6px 20px rgba(24, 24, 27, 0.08);
@@ -92,6 +98,12 @@
 
   --color-blast: #FB7185;
   --tint-blast: rgba(225, 29, 72, 0.22);
+
+  --color-go: #38BDF8;
+  --tint-go: rgba(56, 189, 248, 0.20);
+
+  --color-rust: #FB923C;
+  --tint-rust: rgba(251, 146, 60, 0.20);
 
   --color-path: #A78BFA;
   --tint-path: rgba(124, 58, 237, 0.22);
@@ -2380,6 +2392,18 @@ body.is-resizing .drawer-right {
 .lang-badge[data-lang="java"] {
   background-color: var(--tint-function);
   color: var(--color-function);
+  border-color: transparent;
+}
+
+.lang-badge[data-lang="go"] {
+  background-color: var(--tint-go);
+  color: var(--color-go);
+  border-color: transparent;
+}
+
+.lang-badge[data-lang="rust"] {
+  background-color: var(--tint-rust);
+  color: var(--color-rust);
   border-color: transparent;
 }
 

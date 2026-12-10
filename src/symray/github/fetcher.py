@@ -21,7 +21,9 @@ from symray.core.parser_base import IGNORED_DIRS
 from symray.core.registry import SUPPORTED_EXTENSIONS
 from symray.github.url_parser import ALLOWED_FETCH_HOSTS, GitHubTarget
 
-_EXTRACT_CONFIG_FILES = frozenset({"tsconfig.json", "jsconfig.json", "package.json"})
+_EXTRACT_CONFIG_FILES = frozenset(
+    {"tsconfig.json", "jsconfig.json", "package.json", "go.mod", "cargo.toml"}
+)
 
 API_BASE = "https://api.github.com"
 MAX_REDIRECTS = 5

@@ -585,8 +585,8 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     assert 'id="showcase-chips"' in html
     assert 'id="showcase-local-link"' in html
     assert "https://github.com/SaurabhJumnalkar/symray#local-cli" in html
-    assert "/static/styles.css?v=14" in html
-    assert "/static/app.js?v=14" in html
+    assert "/static/styles.css?v=15" in html
+    assert "/static/app.js?v=15" in html
 
     css = client.get("/static/styles.css").text
     assert ".showcase-bar" in css
