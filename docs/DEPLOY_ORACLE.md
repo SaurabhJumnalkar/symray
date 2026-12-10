@@ -1,6 +1,6 @@
-# Deploying RepoGraph on Oracle Cloud Always Free (ARM64)
+# Deploying SymRay on Oracle Cloud Always Free (ARM64)
 
-This guide deploys RepoGraph + Caddy (automatic HTTPS) on an Oracle Cloud Always Free **Ampere A1** instance (`VM.Standard.A1.Flex`, e.g., 2 OCPU / 12 GB RAM, Ubuntu 22.04 or 24.04 ARM64).
+This guide deploys SymRay + Caddy (automatic HTTPS) on an Oracle Cloud Always Free **Ampere A1** instance (`VM.Standard.A1.Flex`, e.g., 2 OCPU / 12 GB RAM, Ubuntu 22.04 or 24.04 ARM64).
 
 ---
 
@@ -45,21 +45,21 @@ docker compose version
 ## 4. Clone, Configure `.env`, and Prewarm Showcase Cache
 
 ```bash
-git clone https://github.com/<your-org>/repograph.git
-cd repograph
+git clone https://github.com/<your-org>/symray.git
+cd symray
 
 cp .env.example .env
 # Edit .env and set:
-#   REPOGRAPH_DOMAIN=repograph.yourdomain.com   (or <VM_PUBLIC_IP>.nip.io)
-#   REPOGRAPH_GITHUB_TOKEN=ghp_...              (optional, increases GitHub API limit to 5000/hr)
+#   SYMRAY_DOMAIN=symray.yourdomain.com   (or <VM_PUBLIC_IP>.nip.io)
+#   SYMRAY_GITHUB_TOKEN=ghp_...           (optional, increases GitHub API limit to 5000/hr)
 nano .env
 ```
 
-Build the image and prewarm the default showcase repositories (`karpathy/nanoGPT`, `expressjs/express`, `auth0/java-jwt`) into the persistent `repograph_cache` volume before opening traffic:
+Build the image and prewarm the default showcase repositories (`karpathy/nanoGPT`, `expressjs/express`, `auth0/java-jwt`) into the persistent `symray_cache` volume before opening traffic:
 
 ```bash
 docker compose build
-docker compose run --rm repograph repograph prewarm
+docker compose run --rm symray symray prewarm
 ```
 
 ---
@@ -74,11 +74,11 @@ docker compose ps
 Verify health locally and externally:
 
 ```bash
-docker compose exec repograph python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/api/healthz').read().decode())"
-curl -fsS https://"$REPOGRAPH_DOMAIN"/api/healthz
+docker compose exec symray python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/api/healthz').read().decode())"
+curl -fsS https://"$SYMRAY_DOMAIN"/api/healthz
 ```
 
-Caddy automatically provisions and renews Let's Encrypt TLS certificates and forwards `X-Real-IP` to RepoGraph.
+Caddy automatically provisions and renews Let's Encrypt TLS certificates and forwards `X-Real-IP` to SymRay.
 
 ---
 
@@ -89,5 +89,5 @@ To roll out a new commit:
 ```bash
 git pull --ff-only
 docker compose up -d --build
-docker compose run --rm repograph repograph prewarm
+docker compose run --rm symray symray prewarm
 ```

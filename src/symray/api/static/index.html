@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SymRay — Codebase Dependency Intelligence</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="description" content="Explore any Python, JavaScript, TypeScript, or Java repository as an interactive dependency graph with deterministic blast radius, PR impact, and grounded GraphRAG." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://symray.up.railway.app/" />
+  <meta property="og:title" content="SymRay — Interactive Codebase Graph &amp; Grounded GraphRAG" />
+  <meta property="og:description" content="Visualize Python, JS/TS, and Java architectures, trace blast radius &amp; affected tests, and ask citation-verified questions about any GitHub repo." />
+  <meta property="og:image" content="https://symray.up.railway.app/static/og-image.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="SymRay — Interactive Codebase Graph &amp; Grounded GraphRAG" />
+  <meta name="twitter:description" content="Interactive multi-language dependency graph, deterministic blast radius, and grounded GraphRAG for GitHub repositories." />
+  <meta name="twitter:image" content="https://symray.up.railway.app/static/og-image.png" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("symray_theme");
+        var theme = saved === "dark" || saved === "light"
+          ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (_err) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
+    rel="stylesheet"
+  />
+  <link rel="stylesheet" href="/static/styles.css?v=14" />
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar-left">
+      <button
+        id="toggle-left-sidebar"
+        class="icon-btn"
+        type="button"
+        aria-label="Toggle symbol sidebar"
+        aria-expanded="true"
+        aria-controls="left-sidebar"
+        title="Toggle sidebar"
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" stroke-width="1.35" />
+          <path d="M5.75 2.5V13.5" stroke="currentColor" stroke-width="1.35" />
+        </svg>
+      </button>
+
+      <a href="/" class="brand" aria-label="SymRay home">
+        <svg class="brand-mark" width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="5" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.6" />
+          <circle cx="15" cy="5.5" r="2.25" stroke="currentColor" stroke-width="1.6" />
+          <circle cx="10" cy="14.5" r="2.25" stroke="currentColor" stroke-width="1.6" />
+          <path d="M7.2 5.5H12.8M6.2 7.4L8.8 12.6M13.8 7.4L11.2 12.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+        </svg>
+        <span class="brand-name">SymRay</span>
+      </a>
+
+      <span id="repo-badge" class="repo-badge mono" title="No repository indexed">Unindexed</span>
+    </div>
+
+    <div class="topbar-center">
+      <div class="command-bar-wrap">
+        <form id="index-form" class="command-pill" autocomplete="off">
+          <svg class="command-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 4.25C2.5 3.42 3.17 2.75 4 2.75H6.5L7.85 4.25H12C12.83 4.25 13.5 4.92 13.5 5.75V11.75C13.5 12.58 12.83 13.25 12 13.25H4C3.17 13.25 2.5 12.58 2.5 11.75V4.25Z" stroke="currentColor" stroke-width="1.35" />
+          </svg>
+          <input
+            id="repo-input"
+            name="symray_repo_target"
+            class="command-input mono"
+            type="text"
+            placeholder="Local path, GitHub URL, or PR (owner/repo)"
+            aria-label="Repository path or GitHub URL"
+            autocomplete="off"
+            spellcheck="false"
+            data-lpignore="true"
+          />
+          <span id="header-progress" class="header-progress" hidden aria-hidden="true">
+            <span class="spinner"></span>
+          </span>
+          <button id="analyze-btn" class="primary-btn" type="submit">Analyze</button>
+        </form>
+        <button type="button" class="info-badge" data-info-key="analyze" aria-label="About Analyze bar">i</button>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div id="graph-counts-pill" class="counts-pill mono tabular" title="Indexed graph size">
+        <span id="status-node-count">0</span>
+        <span class="counts-sep">nodes</span>
+        <span class="counts-dot" aria-hidden="true"></span>
+        <span id="status-edge-count">0</span>
+        <span class="counts-sep">edges</span>
+      </div>
+
+      <div class="control-with-info">
+        <div class="menu-anchor">
+          <button
+            id="export-menu-btn"
+            class="ghost-btn"
+            type="button"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-controls="export-dropdown"
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M8 2.5V10M8 2.5L5.25 5.25M8 2.5L10.75 5.25M3 10.75V12.25C3 12.8 3.45 13.25 4 13.25H12C12.55 13.25 13 12.8 13 12.25V10.75" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Export</span>
+          </button>
+          <div id="export-dropdown" class="dropdown-menu" role="menu" hidden>
+            <button id="export-svg-btn" class="dropdown-item" type="button" role="menuitem">Download SVG</button>
+            <button id="export-mmd-btn" class="dropdown-item" type="button" role="menuitem">Download Mermaid (.mmd)</button>
+            <button id="copy-share-btn" class="dropdown-item" type="button" role="menuitem">Copy share link</button>
+          </div>
+        </div>
+        <button type="button" class="info-badge" data-info-key="export" aria-label="About Export menu">i</button>
+      </div>
+
+      <div id="purge-cache-wrap" class="control-with-info" hidden>
+        <button
+          id="purge-cache-btn"
+          class="ghost-btn"
+          type="button"
+          title="Purge cached GitHub snapshots for the active repository"
+        >
+          Purge cache
+        </button>
+        <button type="button" class="info-badge" data-info-key="purge-cache" aria-label="About Purge cache">i</button>
+      </div>
+
+      <button
+        id="theme-toggle"
+        class="icon-btn"
+        type="button"
+        aria-label="Toggle color theme"
+        aria-pressed="false"
+        title="Switch theme"
+      >
+        <svg class="icon-sun" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.35" />
+          <path d="M8 1.5V3M8 13V14.5M1.5 8H3M13 8H14.5M3.4 3.4L4.45 4.45M11.55 11.55L12.6 12.6M12.6 3.4L11.55 4.45M4.45 11.55L3.4 12.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+        </svg>
+        <svg class="icon-moon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8A5.75 5.75 0 1 0 13.2 9.8Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
+        </svg>
+      </button>
+
+      <button
+        id="toggle-right-drawer"
+        class="icon-btn"
+        type="button"
+        aria-label="Toggle inspector drawer"
+        aria-expanded="true"
+        aria-controls="right-drawer"
+        title="Toggle drawer"
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2" stroke="currentColor" stroke-width="1.35" />
+          <path d="M10.25 2.5V13.5" stroke="currentColor" stroke-width="1.35" />
+        </svg>
+      </button>
+    </div>
+  </header>
+
+  <div id="showcase-bar" class="showcase-bar" hidden aria-label="Example repositories">
+    <span class="showcase-label">Try showcase:</span>
+    <div id="showcase-chips" class="showcase-chips"></div>
+    <a
+      id="showcase-local-link"
+      class="showcase-local-link"
+      href="https://github.com/SaurabhJumnalkar/symray#local-cli"
+      target="_blank"
+      rel="noopener noreferrer"
+    >
+      Large or private repo? Run locally &#8599;
+    </a>
+  </div>
+
+  <main class="workspace">
+    <!-- Left Sidebar: Filters & Folder-Grouped Symbol Tree -->
+    <aside id="left-sidebar" class="sidebar-left" aria-label="Symbol explorer">
+      <div class="sidebar-sticky">
+        <div class="search-field">
+          <svg class="search-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.5" stroke="currentColor" stroke-width="1.35" />
+            <path d="M10.5 10.5L13.5 13.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+          </svg>
+          <input
+            id="symbol-search"
+            name="symray_symbol_filter"
+            class="search-input"
+            type="text"
+            placeholder="Filter symbols"
+            aria-label="Filter symbols"
+            autocomplete="one-time-code"
+            spellcheck="false"
+            data-lpignore="true"
+            readonly
+          />
+          <kbd class="kbd-hint" aria-hidden="true">/</kbd>
+        </div>
+
+        <div class="sidebar-subhead">
+          <span>Filters</span>
+          <button type="button" class="info-badge" data-info-key="filters" aria-label="About node and edge filters">i</button>
+        </div>
+
+        <div class="filter-group" aria-label="Node kinds">
+          <button class="filter-pill is-active" type="button" data-filter-node="file" aria-pressed="true">
+            <span class="dot dot-file"></span>Files
+          </button>
+          <button class="filter-pill is-active" type="button" data-filter-node="class" aria-pressed="true">
+            <span class="dot dot-class"></span>Classes
+          </button>
+          <button class="filter-pill is-active" type="button" data-filter-node="function" aria-pressed="true">
+            <span class="dot dot-function"></span>Functions
+          </button>
+        </div>
+
+        <div class="filter-group" aria-label="Edge kinds">
+          <button class="filter-pill is-active" type="button" data-filter-edge="calls" aria-pressed="true">Calls</button>
+          <button class="filter-pill is-active" type="button" data-filter-edge="imports" aria-pressed="true">Imports</button>
+          <button class="filter-pill is-active" type="button" data-filter-edge="contains" aria-pressed="true">Contains</button>
+        </div>
+
+        <div id="lang-filter-group" class="filter-group lang-filter-group" aria-label="Languages" hidden></div>
+
+        <div class="toggle-row">
+          <div class="toggle-item">
+            <label class="switch-label">
+              <input id="toggle-hide-tests" type="checkbox" />
+              <span>Hide tests</span>
+            </label>
+            <button type="button" class="info-badge" data-info-key="hide-tests" aria-label="About Hide tests">i</button>
+          </div>
+          <div class="toggle-item">
+            <label class="switch-label">
+              <input id="toggle-cluster-folder" type="checkbox" />
+              <span>Cluster folders</span>
+            </label>
+            <button type="button" class="info-badge" data-info-key="cluster-folders" aria-label="About Cluster folders">i</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-tree-head">
+        <span>Symbol tree</span>
+        <button type="button" class="info-badge" data-info-key="symbol-tree" aria-label="About Symbol tree">i</button>
+      </div>
+
+      <div id="symbol-tree" class="symbol-tree" role="tree" aria-label="Repository symbols">
+        <div class="empty-block">
+          <p class="empty-title">No symbols indexed yet</p>
+          <p class="empty-hint">Enter a repository path above and click Analyze to build the dependency tree.</p>
+        </div>
+      </div>
+    </aside>
+
+    <div
+      id="left-resizer"
+      class="panel-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize symbol sidebar"
+      title="Drag to resize sidebar (double-click to reset)"
+    ></div>
+
+    <!-- Center Spatial Canvas -->
+    <section id="canvas-pane" class="canvas-pane" aria-label="Dependency graph canvas">
+      <svg id="graph-svg" class="graph-svg" role="img" aria-label="Interactive dependency graph"></svg>
+
+      <div id="canvas-empty" class="canvas-empty">
+        <div class="canvas-empty-card">
+          <p class="canvas-empty-title">Deterministic codebase graph</p>
+          <p class="canvas-empty-copy">
+            Index a local repository (Python, JS/TS, Java) or paste a GitHub repo/branch/PR URL above to inspect calls, imports, blast radius, and exact line-level proofs.
+          </p>
+        </div>
+      </div>
+
+      <!-- Click-an-Edge Proof Popover -->
+      <div id="edge-proof-popover" class="edge-proof-popover" role="dialog" aria-label="Edge source proof" hidden>
+        <div class="popover-header">
+          <div class="popover-meta">
+            <span id="proof-edge-kind" class="kind-badge">calls</span>
+            <span id="proof-file-line" class="mono tabular">file.py:1</span>
+          </div>
+          <button id="close-proof-popover" class="icon-btn icon-btn-sm" type="button" aria-label="Close proof popover">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
+        </div>
+        <div id="proof-endpoints" class="popover-endpoints mono"></div>
+        <pre id="proof-code-block" class="proof-code mono tabular"></pre>
+      </div>
+
+      <!-- Bottom-Left Collapsible Legend -->
+      <div id="canvas-legend" class="canvas-legend">
+        <div class="legend-header">
+          <button id="toggle-legend-btn" class="legend-toggle" type="button" aria-expanded="true" aria-controls="legend-items">
+            <span>Legend</span>
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <button type="button" class="info-badge" data-info-key="canvas-proof" aria-label="About Graph and Edge proof">i</button>
+        </div>
+        <div id="legend-items" class="legend-panel">
+          <div class="legend-items">
+            <span class="legend-item"><span class="dot dot-file"></span>File</span>
+            <span class="legend-item"><span class="dot dot-class"></span>Class</span>
+            <span class="legend-item"><span class="dot dot-function"></span>Function</span>
+            <span class="legend-item"><span class="dot dot-test"></span>Test</span>
+          </div>
+          <div class="legend-section">
+            <div class="legend-section-title">Selection &amp; Edge Highlights</div>
+            <div class="legend-edge-list">
+              <span class="legend-item" title="Upstream callers and importers that depend on the selected node">
+                <svg class="edge-swatch edge-swatch-blast" width="18" height="8" viewBox="0 0 18 8" fill="none" aria-hidden="true">
+                  <path d="M1 4H15M12 1.5L15.5 4L12 6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Upstream blast radius</span>
+              </span>
+              <span class="legend-item" title="Direct outgoing calls, imports, or contained symbols of the selected node">
+                <svg class="edge-swatch edge-swatch-connected" width="18" height="8" viewBox="0 0 18 8" fill="none" aria-hidden="true">
+                  <path d="M1 4H15M12 1.5L15.5 4L12 6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Direct links &amp; children</span>
+              </span>
+              <span class="legend-item" title="Shortest directed call/import chain between A and B">
+                <svg class="edge-swatch edge-swatch-path" width="18" height="8" viewBox="0 0 18 8" fill="none" aria-hidden="true">
+                  <path d="M1 4H15M12 1.5L15.5 4L12 6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Traced path (A to B)</span>
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Floating Bottom-Center Glassmorphic Dock -->
+      <div id="canvas-dock" class="canvas-dock" role="toolbar" aria-label="Canvas controls">
+        <button id="dock-reset-btn" class="dock-btn" type="button" title="Reset selection">Reset</button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button id="dock-zoom-in-btn" class="dock-btn icon-only" type="button" aria-label="Zoom in" title="Zoom in">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M8 3.5V12.5M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="dock-zoom-out-btn" class="dock-btn icon-only" type="button" aria-label="Zoom out" title="Zoom out">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 8H12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="dock-fit-btn" class="dock-btn" type="button" title="Fit graph to view">Fit view</button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <button id="dock-pause-btn" class="dock-btn" type="button" aria-pressed="false" title="Pause or resume layout">Pause</button>
+      </div>
+
+      <div id="status-toast" class="status-toast" role="status" aria-live="polite" hidden></div>
+    </section>
+
+    <div
+      id="right-resizer"
+      class="panel-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize analysis drawer"
+      title="Drag to resize drawer (double-click to reset)"
+    ></div>
+
+    <!-- Right Tabbed Drawer -->
+    <aside id="right-drawer" class="drawer-right" aria-label="Analysis drawer">
+      <div class="drawer-tabs" role="tablist" aria-label="Analysis views">
+        <button
+          id="tab-btn-inspector"
+          class="drawer-tab is-active"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-inspector"
+          data-tab="inspector"
+        >
+          Inspector
+        </button>
+        <button
+          id="tab-btn-health"
+          class="drawer-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-health"
+          data-tab="health"
+        >
+          Health X-Ray
+        </button>
+        <button
+          id="tab-btn-rag"
+          class="drawer-tab"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-rag"
+          data-tab="rag"
+        >
+          Ask GraphRAG
+        </button>
+      </div>
+
+      <div class="drawer-body">
+        <!-- Tab 1: Inspector + PR Blast Radius + Blast Radius + Path Tracer -->
+        <section id="panel-inspector" class="drawer-panel is-active" role="tabpanel" aria-labelledby="tab-btn-inspector">
+          <div id="pr-impact-section" class="surface-card pr-impact-card" hidden>
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">PR Blast Radius</h2>
+                <button type="button" class="info-badge" data-info-key="pr-impact" aria-label="About PR Blast Radius">i</button>
+              </span>
+              <button id="clear-pr-impact-btn" class="ghost-btn btn-xs" type="button">Clear</button>
+            </div>
+            <div id="pr-impact-summary" class="pr-impact-summary"></div>
+            <div class="pr-subblock">
+              <div class="pr-group-label">Changed symbols</div>
+              <div id="pr-changed-list" class="dense-list"></div>
+            </div>
+            <div class="pr-subblock">
+              <div class="pr-group-label">Upstream blast radius</div>
+              <div id="pr-blast-list" class="dense-list"></div>
+            </div>
+            <div class="pr-subblock">
+              <div class="pr-group-label">Affected tests</div>
+              <div id="pr-tests-list" class="pill-wrap"></div>
+            </div>
+          </div>
+
+          <div id="inspector-symbol-card" class="surface-card">
+            <div class="empty-block compact">
+              <p class="empty-title">No symbol selected</p>
+              <p class="empty-hint">Select a node on the canvas or symbol tree to inspect callers, tests, and complexity.</p>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">Blast radius</h2>
+                <button type="button" class="info-badge" data-info-key="blast-radius" aria-label="About Blast radius">i</button>
+              </span>
+              <span id="impact-count-badge" class="metric-pill mono tabular">0</span>
+            </div>
+            <div id="inspector-impact-list" class="dense-list">
+              <p class="muted-note">Upstream callers appear here when a symbol is selected.</p>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">Affected tests</h2>
+                <button type="button" class="info-badge" data-info-key="affected-tests" aria-label="About Affected tests">i</button>
+              </span>
+              <span id="tests-count-badge" class="metric-pill mono tabular">0</span>
+            </div>
+            <div id="inspector-tests-list" class="pill-wrap">
+              <p class="muted-note">No impacted tests computed yet.</p>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">Trace path (A to B)</h2>
+                <button type="button" class="info-badge" data-info-key="trace-path" aria-label="About Trace path">i</button>
+              </span>
+            </div>
+            <div class="path-tracer-form">
+              <select id="path-from-select" class="select-input mono" aria-label="Source symbol">
+                <option value="">From symbol...</option>
+              </select>
+              <select id="path-to-select" class="select-input mono" aria-label="Target symbol">
+                <option value="">To symbol...</option>
+              </select>
+              <div class="path-actions">
+                <button id="trace-path-btn" class="primary-btn full-width" type="button">Trace path</button>
+                <button id="clear-path-btn" class="ghost-btn" type="button">Clear</button>
+              </div>
+              <div id="path-result" class="path-result" hidden></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 2: Health X-Ray (Zerodha Kite Density) -->
+        <section id="panel-health" class="drawer-panel" role="tabpanel" aria-labelledby="tab-btn-health" hidden>
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <span class="kpi-label">Circular imports</span>
+              <span id="kpi-cycles" class="kpi-value mono tabular text-alert">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Hub files</span>
+              <span id="kpi-hubs" class="kpi-value mono tabular">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">High complexity</span>
+              <span id="kpi-complexity" class="kpi-value mono tabular text-warn">0</span>
+            </div>
+            <div class="kpi-card">
+              <span class="kpi-label">Dead code</span>
+              <span id="kpi-dead" class="kpi-value mono tabular">0</span>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">Circular imports</h2>
+                <button type="button" class="info-badge" data-info-key="circular-imports" aria-label="About Circular imports">i</button>
+              </span>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>Cycle</th>
+                    <th class="num-col">Len</th>
+                  </tr>
+                </thead>
+                <tbody id="health-cycles-body">
+                  <tr><td colspan="2" class="table-empty">No circular imports loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">Hub files</h2>
+                <button type="button" class="info-badge" data-info-key="hub-files" aria-label="About Hub files">i</button>
+              </span>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>File</th>
+                    <th class="num-col">Fan-in</th>
+                    <th class="num-col">Sym</th>
+                  </tr>
+                </thead>
+                <tbody id="health-hubs-body">
+                  <tr><td colspan="3" class="table-empty">No hub files loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">High complexity</h2>
+                <button type="button" class="info-badge" data-info-key="high-complexity" aria-label="About High complexity">i</button>
+              </span>
+              <label class="threshold-inline mono tabular">
+                <span>&ge;</span>
+                <input id="health-complexity-threshold" type="number" min="1" max="200" value="10" aria-label="Complexity threshold" />
+              </label>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th class="num-col">CC</th>
+                  </tr>
+                </thead>
+                <tbody id="health-complexity-body">
+                  <tr><td colspan="2" class="table-empty">No complexity findings loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="panel-section">
+            <div class="section-head">
+              <span class="title-with-info">
+                <h2 class="section-title">Dead code candidates</h2>
+                <button type="button" class="info-badge" data-info-key="dead-code" aria-label="About Dead code candidates">i</button>
+              </span>
+            </div>
+            <div class="table-wrap">
+              <table class="hairline-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th class="num-col">Line</th>
+                  </tr>
+                </thead>
+                <tbody id="health-dead-body">
+                  <tr><td colspan="2" class="table-empty">No dead code candidates loaded.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Ask GraphRAG -->
+        <section id="panel-rag" class="drawer-panel rag-panel" role="tabpanel" aria-labelledby="tab-btn-rag" hidden>
+          <div class="rag-status-header">
+            <div class="rag-status-row">
+              <div id="rag-status-pill" class="rag-status-pill mono" title="GraphRAG backend readiness">
+                <span id="rag-status-dot" class="rag-status-dot is-warn" aria-hidden="true"></span>
+                <span id="rag-status-text">Checking LLM...</span>
+              </div>
+              <div class="rag-status-actions">
+                <button id="rag-clear-chat-btn" class="ghost-btn btn-xs" type="button" disabled title="Clear conversation and subgraph highlights">
+                  Clear chat
+                </button>
+                <button type="button" class="info-badge" data-info-key="ask-graphrag" aria-label="About Ask GraphRAG">i</button>
+              </div>
+            </div>
+            <p id="rag-setup-hint" class="rag-setup-hint" hidden></p>
+          </div>
+
+          <div id="rag-messages" class="rag-messages">
+            <div id="rag-handoff-card" class="surface-card rag-intro-card">
+              <p class="card-heading">Ask GraphRAG</p>
+              <p class="card-copy">
+                Ask architecture questions grounded in bounded <span class="mono">k</span>-hop subgraphs and verified <code class="mono">file:line</code> citations.
+              </p>
+              <div id="rag-local-commands" class="handoff-commands" hidden>
+                <div class="cmd-row">
+                  <code id="cmd-serve-snippet" class="mono">uvx symray serve</code>
+                  <button class="ghost-btn btn-xs" type="button" data-copy-target="cmd-serve-snippet">Copy</button>
+                </div>
+                <div class="cmd-row">
+                  <code id="cmd-mcp-snippet" class="mono">uvx symray mcp</code>
+                  <button class="ghost-btn btn-xs" type="button" data-copy-target="cmd-mcp-snippet">Copy</button>
+                </div>
+              </div>
+            </div>
+
+            <details id="rag-byok-details" class="byok-drawer">
+              <summary class="byok-summary">
+                <span class="byok-summary-title">
+                  <span>Model endpoint settings (BYOK)</span>
+                  <span id="byok-saved-badge" class="byok-saved-badge mono" hidden>Active</span>
+                </span>
+                <svg class="byok-chevron" width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                  <path d="M4 6L8 10L12 6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </summary>
+              <div class="byok-fields">
+                <label class="field-stack">
+                  <span>Base URL</span>
+                  <input
+                    id="byok-base-url"
+                    name="symray_byok_base_url"
+                    class="text-input mono"
+                    type="url"
+                    placeholder="API Base URL (https://...)"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-lpignore="true"
+                  />
+                </label>
+                <label class="field-stack">
+                  <span>API key (browser localStorage only)</span>
+                  <input
+                    id="byok-api-key"
+                    name="symray_byok_api_key"
+                    class="text-input mono"
+                    type="password"
+                    placeholder="API Key"
+                    autocomplete="new-password"
+                    data-lpignore="true"
+                  />
+                </label>
+                <label class="field-stack">
+                  <span>Model</span>
+                  <input
+                    id="byok-model"
+                    name="symray_byok_model"
+                    class="text-input mono"
+                    type="text"
+                    placeholder="Model name"
+                    autocomplete="off"
+                    spellcheck="false"
+                    data-lpignore="true"
+                  />
+                </label>
+                <div class="byok-actions">
+                  <button id="byok-save-btn" class="primary-btn" type="button">Save</button>
+                  <button id="byok-clear-btn" class="ghost-btn btn-xs" type="button">Clear</button>
+                  <button id="byok-close-btn" class="ghost-btn btn-xs byok-close-btn" type="button">Close</button>
+                </div>
+              </div>
+            </details>
+
+            <div id="rag-starter-chips" class="rag-starter-chips" aria-label="Starter questions">
+              <button type="button" class="rag-starter-chip" data-rag-prompt="Summarize this repo's architecture">
+                Summarize this repo's architecture
+              </button>
+              <button type="button" class="rag-starter-chip" data-rag-prompt="Which files are the riskiest hubs or cycles?">
+                Which files are the riskiest hubs or cycles?
+              </button>
+              <button type="button" class="rag-starter-chip" data-rag-prompt="Explain the blast radius of the most complex symbol">
+                Explain the blast radius of the most complex symbol
+              </button>
+            </div>
+          </div>
+
+          <form id="rag-form" class="rag-composer">
+            <div id="rag-focus-pill" class="rag-focus-pill" hidden>
+              <button id="rag-focus-toggle" class="rag-focus-toggle mono" type="button" aria-pressed="true" title="Toggle focus symbol grounding">
+                <span class="rag-focus-label">Focus:</span>
+                <span id="rag-focus-id" class="rag-focus-id"></span>
+              </button>
+              <button id="rag-focus-clear" class="rag-focus-clear" type="button" aria-label="Exclude focus symbol" title="Exclude focus symbol">&times;</button>
+            </div>
+            <textarea
+              id="rag-input"
+              class="rag-textarea"
+              rows="2"
+              placeholder="Ask how a module works or what breaks if a symbol changes..."
+              aria-label="Ask a question about the repository"
+            ></textarea>
+            <div class="rag-composer-bar">
+              <span class="rag-hint">Enter to send · Shift+Enter newline</span>
+              <button id="rag-send-btn" class="primary-btn" type="submit">Ask</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </aside>
+  </main>
+
+  <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
+
+  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
+  <script src="/static/app.js?v=14"></script>
+</body>
+</html>

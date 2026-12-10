@@ -10,20 +10,20 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from repograph.api.app import create_app
-from repograph.config import Settings
-from repograph.core.analyzer import GraphAnalyzer
-from repograph.core.models import RepoMeta
-from repograph.core.registry import ParserRegistry
-from repograph.core.store import GraphStore
-from repograph.github.fetcher import (
+from symray.api.app import create_app
+from symray.config import Settings
+from symray.core.analyzer import GraphAnalyzer
+from symray.core.models import RepoMeta
+from symray.core.registry import ParserRegistry
+from symray.core.store import GraphStore
+from symray.github.fetcher import (
     GitHubFetchError,
     PullRequestFile,
     PullRequestInfo,
     safe_extract_zip,
 )
-from repograph.github.pr_impact import analyze_pr_impact
-from repograph.rag import (
+from symray.github.pr_impact import analyze_pr_impact
+from symray.rag import (
     GraphRetriever,
     GraphVerificationSnapshot,
     extract_and_verify_citations,

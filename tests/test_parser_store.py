@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
-from repograph.cli import app
-from repograph.core.models import (
+from symray.cli import app
+from symray.core.models import (
     DependencyEdge,
     EdgeKind,
     NodeKind,
@@ -19,8 +19,8 @@ from repograph.core.models import (
     RepoMeta,
     SymbolNode,
 )
-from repograph.core.python_parser import MAX_SNIPPET_LEN, PythonAstParser
-from repograph.core.store import GraphStore
+from symray.core.python_parser import MAX_SNIPPET_LEN, PythonAstParser
+from symray.core.store import GraphStore
 
 SAMPLE_REPO = Path(__file__).parent / "fixtures" / "sample_repo"
 

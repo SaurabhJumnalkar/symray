@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from repograph.core.js_ts_parser import JavaScriptTypeScriptParser
-from repograph.core.models import EdgeKind, NodeKind, RepoMeta
-from repograph.core.parser_base import MAX_SNIPPET_LEN
-from repograph.core.store import GraphStore
+from symray.core.js_ts_parser import JavaScriptTypeScriptParser
+from symray.core.models import EdgeKind, NodeKind, RepoMeta
+from symray.core.parser_base import MAX_SNIPPET_LEN
+from symray.core.store import GraphStore
 
 JS_TS_REPO = Path(__file__).parent / "fixtures" / "js_ts_repo"
 

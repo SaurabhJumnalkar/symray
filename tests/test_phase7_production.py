@@ -15,15 +15,15 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from repograph import __version__
-from repograph.api.app import STATIC_DIR, create_app
-from repograph.api.rate_limit import SlidingWindowRateLimiter
-from repograph.cli import app as cli_app
-from repograph.cli import prewarm_showcase_cache
-from repograph.config import Settings, ShowcaseRepo, resolve_local_db_path
-from repograph.core.models import NodeKind, ParseResult, RepoMeta, SymbolNode
-from repograph.core.store import GraphStore
-from repograph.github.cache import LOCAL_SNAPSHOT_ID, SnapshotCache
+from symray import __version__
+from symray.api.app import STATIC_DIR, create_app
+from symray.api.rate_limit import SlidingWindowRateLimiter
+from symray.cli import app as cli_app
+from symray.cli import prewarm_showcase_cache
+from symray.config import Settings, ShowcaseRepo, resolve_local_db_path
+from symray.core.models import NodeKind, ParseResult, RepoMeta, SymbolNode
+from symray.core.store import GraphStore
+from symray.github.cache import LOCAL_SNAPSHOT_ID, SnapshotCache
 
 SAMPLE_REPO = Path(__file__).parent / "fixtures" / "sample_repo"
 JS_TS_REPO = Path(__file__).parent / "fixtures" / "js_ts_repo"
@@ -490,8 +490,8 @@ def test_healthz_showcase_and_offline_prewarm(
     assert all(r["snapshot_id"].startswith("gh_") for r in warm_showcase["repos"])
     assert all(r["node_count"] > 0 for r in warm_showcase["repos"])
 
-    # CLI `repograph prewarm` works cleanly
-    monkeypatch.setattr("repograph.cli.prewarm_showcase_cache", lambda *_a, **_kw: first_run)
+    # CLI `symray prewarm` works cleanly
+    monkeypatch.setattr("symray.cli.prewarm_showcase_cache", lambda *_a, **_kw: first_run)
     runner = CliRunner()
     cli_res = runner.invoke(cli_app, ["prewarm", "--cache-dir", str(settings.cache_dir)])
     assert cli_res.exit_code == 0, cli_res.output
@@ -510,16 +510,16 @@ def test_config_env_aliases_and_pypi_cwd_cli_readiness(
     ]
     assert [r.language for r in defaults.showcase_repos] == ["Python", "JavaScript", "Java"]
 
-    monkeypatch.setenv("REPOGRAPH_GITHUB_TOKEN", "ghp_repograph_pref")
+    monkeypatch.setenv("SYMRAY_GITHUB_TOKEN", "ghp_symray_pref")
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_fallback")
-    monkeypatch.setenv("REPOGRAPH_MAX_FILES", "777")
-    monkeypatch.setenv("REPOGRAPH_MAX_PY_FILES", "500")
+    monkeypatch.setenv("SYMRAY_MAX_FILES", "777")
+    monkeypatch.setenv("SYMRAY_MAX_PY_FILES", "500")
     monkeypatch.setenv(
-        "REPOGRAPH_SHOWCASE_REPOS",
+        "SYMRAY_SHOWCASE_REPOS",
         "octocat/Hello-World:Hello:Python,vercel/next.js",
     )
     loaded = Settings.from_env()
-    assert loaded.github_token == "ghp_repograph_pref"
+    assert loaded.github_token == "ghp_symray_pref"
     assert loaded.max_py_files == 777
     assert len(loaded.showcase_repos) == 2
     assert loaded.showcase_repos[0].label == "Hello"
@@ -528,10 +528,12 @@ def test_config_env_aliases_and_pypi_cwd_cli_readiness(
     # PyPI pyproject.toml checks
     repo_root = Path(__file__).resolve().parent.parent
     pyproject = tomllib.loads((repo_root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["project"]["name"] == "symray"
+    assert pyproject["project"]["scripts"]["symray"] == "symray.cli:main"
     assert pyproject["project"]["license"] == "MIT"
     assert pyproject["project"]["readme"] == "README.md"
     assert (repo_root / "README.md").is_file()
-    assert "api/static/*" in pyproject["tool"]["setuptools"]["package-data"]["repograph"]
+    assert "api/static/*" in pyproject["tool"]["setuptools"]["package-data"]["symray"]
     assert (STATIC_DIR / "index.html").is_file()
     assert (STATIC_DIR / "styles.css").is_file()
     assert (STATIC_DIR / "app.js").is_file()
@@ -542,7 +544,8 @@ def test_config_env_aliases_and_pypi_cwd_cli_readiness(
     assert ver_res.exit_code == 0
     assert __version__ in ver_res.output
 
-    # CWD-safe `repograph serve <path>` writes DB to OS user cache, not target repo or CWD
+    # CWD-safe `symray serve <path>` writes DB to OS user cache, not target repo or CWD
+    monkeypatch.delenv("SYMRAY_DB_PATH", raising=False)
     monkeypatch.delenv("REPOGRAPH_DB_PATH", raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local_appdata"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
@@ -564,8 +567,8 @@ def test_config_env_aliases_and_pypi_cwd_cli_readiness(
     assert len(served_calls) == 1
     assert served_calls[0]["port"] == 9010
     assert Path(served_calls[0]["db"]).is_file()
-    assert not (cwd_dir / ".repograph.db").exists()
-    assert not (SAMPLE_REPO / ".repograph.db").exists()
+    assert not (cwd_dir / ".symray.db").exists()
+    assert not (SAMPLE_REPO / ".symray.db").exists()
 
 
 def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path) -> None:
@@ -581,9 +584,9 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     assert 'id="showcase-bar"' in html
     assert 'id="showcase-chips"' in html
     assert 'id="showcase-local-link"' in html
-    assert "https://github.com/SaurabhJumnalkar/repograph#local-cli" in html
-    assert "/static/styles.css?v=13" in html
-    assert "/static/app.js?v=13" in html
+    assert "https://github.com/SaurabhJumnalkar/symray#local-cli" in html
+    assert "/static/styles.css?v=14" in html
+    assert "/static/app.js?v=14" in html
 
     css = client.get("/static/styles.css").text
     assert ".showcase-bar" in css
@@ -612,13 +615,13 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     repo_root = Path(__file__).resolve().parent.parent
     dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
     assert "python:3.12-slim" in dockerfile
-    assert "USER repograph" in dockerfile
+    assert "USER symray" in dockerfile
     assert "/api/healthz" in dockerfile
     assert "os.environ.get('PORT', '8000')" in dockerfile
     assert "${PORT:-8000}" in dockerfile
     assert "--factory" in dockerfile
     assert "--workers 1" in dockerfile
-    assert "REPOGRAPH_SEED_CACHE_DIR=/opt/repograph/seed_cache" in dockerfile
+    assert "SYMRAY_SEED_CACHE_DIR=/opt/symray/seed_cache" in dockerfile
     assert "ARG PREWARM_SHOWCASE=true" in dockerfile
 
     dockerignore = (repo_root / ".dockerignore").read_text(encoding="utf-8")
@@ -626,27 +629,27 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
         assert excluded in dockerignore
 
     compose = (repo_root / "docker-compose.yml").read_text(encoding="utf-8")
-    assert 'REPOGRAPH_PUBLIC_MODE: "true"' in compose
-    assert 'REPOGRAPH_TRUST_PROXY: "true"' in compose
-    assert 'REPOGRAPH_MAX_FILES: "800"' in compose
-    assert "repograph_cache:/data/cache" in compose
+    assert 'SYMRAY_PUBLIC_MODE: "true"' in compose
+    assert 'SYMRAY_TRUST_PROXY: "true"' in compose
+    assert 'SYMRAY_MAX_FILES: "800"' in compose
+    assert "symray_cache:/data/cache" in compose
     assert "caddy:2-alpine" in compose
     assert "80:80" in compose
     assert "443:443" in compose
 
     caddyfile = (repo_root / "Caddyfile").read_text(encoding="utf-8")
-    assert "reverse_proxy repograph:8000" in caddyfile
+    assert "reverse_proxy symray:8000" in caddyfile
     assert "header_up X-Real-IP {remote_host}" in caddyfile
 
     assert (repo_root / ".env.example").is_file()
     deploy_doc = (repo_root / "docs" / "DEPLOY_ORACLE.md").read_text(encoding="utf-8")
-    assert "repograph prewarm" in deploy_doc
+    assert "symray prewarm" in deploy_doc
     assert "netfilter-persistent save" in deploy_doc
 
 
 def test_javadoc_and_jsdoc_normalization_preserves_generics() -> None:
-    from repograph.core.java_parser import JavaParser
-    from repograph.core.js_ts_parser import JavaScriptTypeScriptParser
+    from symray.core.java_parser import JavaParser
+    from symray.core.js_ts_parser import JavaScriptTypeScriptParser
 
     java_source = """
 package com.example;
@@ -735,8 +738,8 @@ def test_snapshot_cache_seed_dir_hydration_and_non_overwrite(
     assert seeded is not None
     assert (seed_dir / "cache_index.db").is_file()
 
-    # Verify Settings.from_env() reads REPOGRAPH_SEED_CACHE_DIR
-    monkeypatch.setenv("REPOGRAPH_SEED_CACHE_DIR", str(seed_dir))
+    # Verify Settings.from_env() reads SYMRAY_SEED_CACHE_DIR
+    monkeypatch.setenv("SYMRAY_SEED_CACHE_DIR", str(seed_dir))
     env_settings = Settings.from_env()
     assert env_settings.seed_cache_dir == seed_dir
 
@@ -803,5 +806,88 @@ def test_favicon_and_open_graph_social_assets(tmp_path: Path) -> None:
     html = client.get("/").text
     assert "/static/favicon.svg?v=1" in html
     assert 'property="og:image"' in html
-    assert "https://repograph.up.railway.app/static/og-image.png" in html
+    assert "https://symray.up.railway.app/static/og-image.png" in html
     assert 'name="twitter:card"' in html
+
+
+def test_symray_env_precedence_and_legacy_repograph_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env_keys = (
+        "SYMRAY_PUBLIC_MODE",
+        "REPOGRAPH_PUBLIC_MODE",
+        "SYMRAY_TRUST_PROXY",
+        "REPOGRAPH_TRUST_PROXY",
+        "SYMRAY_CACHE_DIR",
+        "REPOGRAPH_CACHE_DIR",
+        "SYMRAY_SEED_CACHE_DIR",
+        "REPOGRAPH_SEED_CACHE_DIR",
+        "SYMRAY_DB_PATH",
+        "REPOGRAPH_DB_PATH",
+        "SYMRAY_MAX_FILES",
+        "SYMRAY_MAX_PY_FILES",
+        "REPOGRAPH_MAX_FILES",
+        "REPOGRAPH_MAX_PY_FILES",
+        "SYMRAY_GITHUB_TOKEN",
+        "REPOGRAPH_GITHUB_TOKEN",
+        "GITHUB_TOKEN",
+        "SYMRAY_SHOWCASE_REPOS",
+        "REPOGRAPH_SHOWCASE_REPOS",
+        "SYMRAY_DOMAIN",
+        "REPOGRAPH_DOMAIN",
+    )
+    for key in env_keys:
+        monkeypatch.delenv(key, raising=False)
+
+    # 1. Legacy REPOGRAPH_* works transparently when SYMRAY_* is unset
+    legacy_cache = tmp_path / "legacy_cache"
+    legacy_seed = tmp_path / "legacy_seed"
+    legacy_db = tmp_path / "legacy.db"
+    monkeypatch.setenv("REPOGRAPH_PUBLIC_MODE", "true")
+    monkeypatch.setenv("REPOGRAPH_TRUST_PROXY", "true")
+    monkeypatch.setenv("REPOGRAPH_CACHE_DIR", str(legacy_cache))
+    monkeypatch.setenv("REPOGRAPH_SEED_CACHE_DIR", str(legacy_seed))
+    monkeypatch.setenv("REPOGRAPH_DB_PATH", str(legacy_db))
+    monkeypatch.setenv("REPOGRAPH_MAX_FILES", "420")
+    monkeypatch.setenv("REPOGRAPH_GITHUB_TOKEN", "ghp_legacy_token")
+    monkeypatch.setenv("REPOGRAPH_SHOWCASE_REPOS", "octocat/Hello-World")
+    monkeypatch.setenv("REPOGRAPH_DOMAIN", "legacy.example.com")
+
+    legacy_loaded = Settings.from_env()
+    assert legacy_loaded.public_mode is True
+    assert legacy_loaded.trust_proxy is True
+    assert legacy_loaded.cache_dir == legacy_cache
+    assert legacy_loaded.seed_cache_dir == legacy_seed
+    assert legacy_loaded.db_path == legacy_db
+    assert legacy_loaded.max_py_files == 420
+    assert legacy_loaded.github_token == "ghp_legacy_token"
+    assert [r.full_name for r in legacy_loaded.showcase_repos] == ["octocat/Hello-World"]
+    assert legacy_loaded.domain == "legacy.example.com"
+    assert resolve_local_db_path() == legacy_db
+
+    # 2. SYMRAY_* takes precedence over legacy REPOGRAPH_* when both are present
+    primary_cache = tmp_path / "primary_cache"
+    primary_seed = tmp_path / "primary_seed"
+    primary_db = tmp_path / "primary.db"
+    monkeypatch.setenv("SYMRAY_PUBLIC_MODE", "false")
+    monkeypatch.setenv("SYMRAY_TRUST_PROXY", "false")
+    monkeypatch.setenv("SYMRAY_CACHE_DIR", str(primary_cache))
+    monkeypatch.setenv("SYMRAY_SEED_CACHE_DIR", str(primary_seed))
+    monkeypatch.setenv("SYMRAY_DB_PATH", str(primary_db))
+    monkeypatch.setenv("SYMRAY_MAX_FILES", "950")
+    monkeypatch.setenv("SYMRAY_GITHUB_TOKEN", "ghp_symray_token")
+    monkeypatch.setenv("SYMRAY_SHOWCASE_REPOS", "karpathy/nanoGPT:nanoGPT:Python")
+    monkeypatch.setenv("SYMRAY_DOMAIN", "symray.up.railway.app")
+
+    primary_loaded = Settings.from_env()
+    assert primary_loaded.public_mode is False
+    assert primary_loaded.trust_proxy is False
+    assert primary_loaded.cache_dir == primary_cache
+    assert primary_loaded.seed_cache_dir == primary_seed
+    assert primary_loaded.db_path == primary_db
+    assert primary_loaded.max_py_files == 950
+    assert primary_loaded.github_token == "ghp_symray_token"
+    assert [r.full_name for r in primary_loaded.showcase_repos] == ["karpathy/nanoGPT"]
+    assert primary_loaded.domain == "symray.up.railway.app"
+    assert resolve_local_db_path() == primary_db

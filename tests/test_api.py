@@ -11,10 +11,10 @@ import httpx
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from repograph.api.app import create_app
-from repograph.cli import app as cli_app
-from repograph.config import Settings
-from repograph.core.models import (
+from symray.api.app import create_app
+from symray.cli import app as cli_app
+from symray.config import Settings
+from symray.core.models import (
     DependencyEdge,
     EdgeKind,
     NodeKind,
@@ -22,7 +22,7 @@ from repograph.core.models import (
     RepoMeta,
     SymbolNode,
 )
-from repograph.core.store import GraphStore
+from symray.core.store import GraphStore
 
 SAMPLE_REPO = Path(__file__).parent / "fixtures" / "sample_repo"
 
@@ -45,7 +45,7 @@ def test_static_ui_shell_routes(tmp_path: Path) -> None:
     assert 'id="graph-svg"' in html
     assert 'id="left-sidebar"' in html
     assert 'id="right-drawer"' in html
-    assert "repograph_theme" in html
+    assert "symray_theme" in html
     assert "d3.min.js" in html
     assert "/static/styles.css" in html
     assert "/static/app.js" in html
@@ -57,7 +57,7 @@ def test_static_ui_shell_routes(tmp_path: Path) -> None:
 
     js_res = client.get("/static/app.js")
     assert js_res.status_code == 200
-    assert "repograph_theme" in js_res.text
+    assert "symray_theme" in js_res.text
     assert "/api/status" in js_res.text
     assert "/api/graph" in js_res.text
     assert "/api/impact/" in js_res.text
@@ -278,13 +278,13 @@ def test_cli_serve_help() -> None:
 
 def test_python_module_entrypoint() -> None:
     proc = subprocess.run(
-        [sys.executable, "-m", "repograph", "--help"],
+        [sys.executable, "-m", "symray", "--help"],
         capture_output=True,
         text=True,
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert "repograph" in proc.stdout.lower()
+    assert "symray" in proc.stdout.lower()
     assert "serve" in proc.stdout
 
 

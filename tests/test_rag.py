@@ -9,12 +9,12 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from repograph.api.app import create_app
-from repograph.config import Settings
-from repograph.core.models import ParseResult, RepoMeta
-from repograph.core.python_parser import PythonAstParser
-from repograph.core.store import GraphStore
-from repograph.rag import (
+from symray.api.app import create_app
+from symray.config import Settings
+from symray.core.models import ParseResult, RepoMeta
+from symray.core.python_parser import PythonAstParser
+from symray.core.store import GraphStore
+from symray.rag import (
     PUBLIC_BYOK_ALLOWED_HOSTS,
     ByokCredentials,
     GraphRetriever,
@@ -49,15 +49,20 @@ def _seed_store(db_path: Path, *, remote_snapshot: bool = False) -> None:
 
 def test_settings_llm_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     for var in (
+        "SYMRAY_LLM_PROVIDER",
         "REPOGRAPH_LLM_PROVIDER",
         "OLLAMA_BASE_URL",
         "OLLAMA_MODEL",
         "OPENAI_BASE_URL",
+        "SYMRAY_LLM_BASE_URL",
         "REPOGRAPH_LLM_BASE_URL",
         "OPENAI_API_KEY",
+        "SYMRAY_LLM_API_KEY",
         "REPOGRAPH_LLM_API_KEY",
         "OPENAI_MODEL",
+        "SYMRAY_LLM_MODEL",
         "REPOGRAPH_LLM_MODEL",
+        "SYMRAY_LLM_TIMEOUT_SECONDS",
         "REPOGRAPH_LLM_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(var, raising=False)
@@ -71,13 +76,13 @@ def test_settings_llm_defaults_and_env_overrides(monkeypatch: pytest.MonkeyPatch
     assert defaults.openai_model == "gpt-4o-mini"
     assert defaults.llm_timeout_seconds == 60
 
-    monkeypatch.setenv("REPOGRAPH_LLM_PROVIDER", "OpenAI")
+    monkeypatch.setenv("SYMRAY_LLM_PROVIDER", "OpenAI")
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11435")
     monkeypatch.setenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
-    monkeypatch.setenv("REPOGRAPH_LLM_BASE_URL", "https://api.groq.com/openai/v1")
-    monkeypatch.setenv("REPOGRAPH_LLM_API_KEY", "sk-secret-value-12345")
-    monkeypatch.setenv("REPOGRAPH_LLM_MODEL", "llama-3.3-70b-versatile")
-    monkeypatch.setenv("REPOGRAPH_LLM_TIMEOUT_SECONDS", "45")
+    monkeypatch.setenv("SYMRAY_LLM_BASE_URL", "https://api.groq.com/openai/v1")
+    monkeypatch.setenv("SYMRAY_LLM_API_KEY", "sk-secret-value-12345")
+    monkeypatch.setenv("SYMRAY_LLM_MODEL", "llama-3.3-70b-versatile")
+    monkeypatch.setenv("SYMRAY_LLM_TIMEOUT_SECONDS", "45")
 
     overridden = Settings.from_env()
     assert overridden.llm_provider == "openai"

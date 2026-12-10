@@ -4,6 +4,7 @@ __pycache__/
 *.py[cod]
 *.db
 *.sqlite3
+.symray_cache/
 .repograph_cache/
 .pytest_cache/
 .ruff_cache/

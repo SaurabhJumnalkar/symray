@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from repograph.cli import app
-from repograph.core.analyzer import GraphAnalyzer, SymbolNotFoundError
-from repograph.core.models import (
+from symray.cli import app
+from symray.core.analyzer import GraphAnalyzer, SymbolNotFoundError
+from symray.core.models import (
     DependencyEdge,
     EdgeKind,
     NodeKind,
@@ -17,9 +17,9 @@ from repograph.core.models import (
     RepoMeta,
     SymbolNode,
 )
-from repograph.core.python_parser import PythonAstParser
-from repograph.core.store import GraphStore
-from repograph.core.subgraph import SubgraphExtractor
+from symray.core.python_parser import PythonAstParser
+from symray.core.store import GraphStore
+from symray.core.subgraph import SubgraphExtractor
 
 SAMPLE_REPO = Path(__file__).parent / "fixtures" / "sample_repo"
 
