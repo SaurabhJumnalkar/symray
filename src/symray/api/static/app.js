@@ -5,6 +5,7 @@
 
   const THEME_STORAGE_KEY = "symray_theme";
   const BYOK_STORAGE_KEY = "symray_byok";
+  const BYOK_KEY_STORAGE_KEY = "symray_byok_key";
   const LEFT_WIDTH_STORAGE_KEY = "symray_left_width";
   const RIGHT_WIDTH_STORAGE_KEY = "symray_right_width";
   const DEFAULT_LEFT_WIDTH = 260;
@@ -305,7 +306,7 @@
     "ask-graphrag": {
       title: "Ask GraphRAG",
       what: "Answers architecture questions grounded in bounded k-hop subgraphs and verified citations.",
-      how: "Click a starter chip or ask a question below, click verified citations to pan to symbols, or configure optional BYOK in localStorage.",
+      how: "Click a starter chip or ask a question below, click verified citations to pan to symbols, or configure optional BYOK (key held in sessionStorage).",
       example: "\"What breaks if normalize_token changes?\"",
     },
   };
@@ -2914,23 +2915,53 @@
   }
 
   /* ------------------------------------------------------------------------
-     Ask GraphRAG Tab (Status, BYOK localStorage, Citations & Subgraph Focus)
+     Ask GraphRAG Tab (Status, BYOK sessionStorage, Citations & Subgraph Focus)
      ------------------------------------------------------------------------ */
 
   function readSavedByok() {
+    let baseUrl = "";
+    let model = "";
+    let apiKey = "";
+    let migratedLegacyKey = "";
+
     try {
       const raw = localStorage.getItem(BYOK_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object") return null;
-      return {
-        base_url: String(parsed.base_url || "").trim(),
-        api_key: String(parsed.api_key || "").trim(),
-        model: String(parsed.model || "").trim(),
-      };
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          baseUrl = String(parsed.base_url || "").trim();
+          model = String(parsed.model || "").trim();
+          if (typeof parsed.api_key === "string" && parsed.api_key.trim()) {
+            migratedLegacyKey = parsed.api_key.trim();
+          }
+          if ("api_key" in parsed) {
+            localStorage.setItem(
+              BYOK_STORAGE_KEY,
+              JSON.stringify({ base_url: baseUrl, model })
+            );
+          }
+        }
+      }
     } catch (_err) {
-      return null;
+      // Ignore storage errors
     }
+
+    try {
+      const sessionKey = sessionStorage.getItem(BYOK_KEY_STORAGE_KEY);
+      if (sessionKey && sessionKey.trim()) {
+        apiKey = sessionKey.trim();
+      } else if (migratedLegacyKey) {
+        apiKey = migratedLegacyKey;
+        sessionStorage.setItem(BYOK_KEY_STORAGE_KEY, migratedLegacyKey);
+      }
+    } catch (_err) {
+      if (migratedLegacyKey) {
+        apiKey = migratedLegacyKey;
+      }
+    }
+
+    if (!baseUrl && !model && !apiKey) return null;
+    return { base_url: baseUrl, api_key: apiKey, model };
   }
 
   function hydrateByokInputs() {
@@ -2950,8 +2981,7 @@
   }
 
   function syncByokBadge() {
-    const saved = readSavedByok();
-    const active = Boolean(saved && saved.base_url && saved.api_key);
+    const active = Boolean(getActiveByokPayload());
     if (els.byokSavedBadge) els.byokSavedBadge.hidden = !active;
   }
 
@@ -2966,20 +2996,26 @@
     try {
       localStorage.setItem(
         BYOK_STORAGE_KEY,
-        JSON.stringify({ base_url: baseUrl, api_key: apiKey, model })
+        JSON.stringify({ base_url: baseUrl, model })
       );
+      sessionStorage.setItem(BYOK_KEY_STORAGE_KEY, apiKey);
       syncByokBadge();
       renderRagStatus();
       if (els.ragByokDetails) els.ragByokDetails.open = false;
-      showToast("Saved BYOK settings in browser localStorage.");
+      showToast("Saved endpoint in localStorage and API key in sessionStorage (clears on tab close).");
     } catch (_err) {
-      showToast("Could not write BYOK settings to localStorage.", true);
+      showToast("Could not write BYOK settings to browser storage.", true);
     }
   }
 
   function clearByokSettings() {
     try {
       localStorage.removeItem(BYOK_STORAGE_KEY);
+    } catch (_err) {
+      // Ignore storage errors
+    }
+    try {
+      sessionStorage.removeItem(BYOK_KEY_STORAGE_KEY);
     } catch (_err) {
       // Ignore storage errors
     }

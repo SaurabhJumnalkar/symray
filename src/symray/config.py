@@ -173,7 +173,9 @@ class Settings:
     cache_max_bytes: int = 500 * 1024 * 1024
     max_download_bytes: int = 25 * 1024 * 1024
     max_decompressed_bytes: int = 100 * 1024 * 1024
+    max_file_bytes: int = 5 * 1024 * 1024
     max_py_files: int = 1500
+    max_config_files: int = 100
     parse_timeout_seconds: int = 20
     github_token: str = field(default="", repr=False)
     rate_limit_enabled: bool | None = None
@@ -252,12 +254,22 @@ class Settings:
                 "REPOGRAPH_MAX_DECOMPRESSED_BYTES",
                 100 * 1024 * 1024,
             ),
+            max_file_bytes=_env_int(
+                "SYMRAY_MAX_FILE_BYTES",
+                "REPOGRAPH_MAX_FILE_BYTES",
+                5 * 1024 * 1024,
+            ),
             max_py_files=_env_int_first(
                 "SYMRAY_MAX_FILES",
                 "SYMRAY_MAX_PY_FILES",
                 "REPOGRAPH_MAX_FILES",
                 "REPOGRAPH_MAX_PY_FILES",
                 default=1500,
+            ),
+            max_config_files=_env_int(
+                "SYMRAY_MAX_CONFIG_FILES",
+                "REPOGRAPH_MAX_CONFIG_FILES",
+                100,
             ),
             parse_timeout_seconds=_env_int(
                 "SYMRAY_PARSE_TIMEOUT_SECONDS", "REPOGRAPH_PARSE_TIMEOUT_SECONDS", 20

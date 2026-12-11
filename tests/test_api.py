@@ -45,10 +45,19 @@ def test_static_ui_shell_routes(tmp_path: Path) -> None:
     assert 'id="graph-svg"' in html
     assert 'id="left-sidebar"' in html
     assert 'id="right-drawer"' in html
-    assert "symray_theme" in html
-    assert "d3.min.js" in html
+    assert "/static/theme-init.js" in html
+    assert "/static/d3.min.js" in html
+    assert "cdn.jsdelivr.net" not in html
     assert "/static/styles.css" in html
     assert "/static/app.js" in html
+
+    theme_res = client.get("/static/theme-init.js")
+    assert theme_res.status_code == 200
+    assert "symray_theme" in theme_res.text
+
+    d3_res = client.get("/static/d3.min.js")
+    assert d3_res.status_code == 200
+    assert len(d3_res.content) > 100_000
 
     css_res = client.get("/static/styles.css")
     assert css_res.status_code == 200

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SymRay — Codebase Dependency Intelligence</title>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=1" />
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg?v=17" />
   <meta name="theme-color" content="#0b1120" />
   <meta name="description" content="Explore any Python, JavaScript, TypeScript, Java, Go, or Rust repository as an interactive dependency graph with deterministic blast radius, PR impact, and grounded GraphRAG." />
   <meta property="og:type" content="website" />
@@ -18,26 +18,14 @@
   <meta name="twitter:title" content="SymRay — Interactive Codebase Graph &amp; Grounded GraphRAG" />
   <meta name="twitter:description" content="Interactive multi-language dependency graph, deterministic blast radius, and grounded GraphRAG for GitHub repositories." />
   <meta name="twitter:image" content="https://symray.up.railway.app/static/og-image.png" />
-  <script>
-    (function () {
-      try {
-        var saved = localStorage.getItem("symray_theme");
-        var theme = saved === "dark" || saved === "light"
-          ? saved
-          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-        document.documentElement.setAttribute("data-theme", theme);
-      } catch (_err) {
-        document.documentElement.setAttribute("data-theme", "light");
-      }
-    })();
-  </script>
+  <script src="/static/theme-init.js?v=17"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
     href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap"
     rel="stylesheet"
   />
-  <link rel="stylesheet" href="/static/styles.css?v=16" />
+  <link rel="stylesheet" href="/static/styles.css?v=17" />
 </head>
 <body>
   <header class="topbar" role="banner">
@@ -686,7 +674,7 @@
                   />
                 </label>
                 <label class="field-stack">
-                  <span>API key (browser localStorage only)</span>
+                  <span>API key (browser sessionStorage only)</span>
                   <input
                     id="byok-api-key"
                     name="symray_byok_api_key"
@@ -696,6 +684,9 @@
                     autocomplete="new-password"
                     data-lpignore="true"
                   />
+                  <span class="field-hint">
+                    Stored in browser <code>sessionStorage</code> only (clears on tab close), transmitted per-request over HTTPS to <code>/api/ask</code> to call your selected provider, and never stored or logged on the server.
+                  </span>
                 </label>
                 <label class="field-stack">
                   <span>Model</span>
@@ -758,7 +749,7 @@
 
   <div id="info-tooltip" class="info-tooltip" role="tooltip" hidden></div>
 
-  <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
-  <script src="/static/app.js?v=16"></script>
+  <script src="/static/d3.min.js?v=17"></script>
+  <script src="/static/app.js?v=17"></script>
 </body>
 </html>

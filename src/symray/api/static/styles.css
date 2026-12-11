@@ -1409,6 +1409,12 @@ body.is-resizing .drawer-right {
   color: var(--text-muted);
 }
 
+.field-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
 .rag-status-header {
   flex: 0 0 auto;
   padding: 10px 12px 8px;

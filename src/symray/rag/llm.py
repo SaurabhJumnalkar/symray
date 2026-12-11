@@ -425,7 +425,7 @@ class LLMClient:
         }
         response = self._post_json(url, payload=payload, headers=headers, timeout=timeout)
         if response.status_code >= 400:
-            detail = _extract_error_detail(response)
+            detail = _extract_error_detail(response, api_key=api_key)
             raise LLMError(
                 f"LLM provider error ({response.status_code}): {detail}",
                 status_code=503,
@@ -517,22 +517,36 @@ class LLMClient:
             )
 
 
-def _extract_error_detail(response: httpx.Response) -> str:
+def _redact_secret(text: str, secret: str) -> str:
+    cleaned = secret.strip()
+    if not cleaned:
+        return text
+    redacted = text.replace(f"Bearer {cleaned}", "Bearer [REDACTED]")
+    if len(cleaned) >= 4:
+        redacted = redacted.replace(cleaned, "[REDACTED]")
+    return redacted
+
+
+def _extract_error_detail(response: httpx.Response, *, api_key: str = "") -> str:
+    raw_detail = ""
     try:
         data = response.json()
     except ValueError:
         text = response.text.strip()
-        return text[:200] if text else "Request failed"
+        raw_detail = text if text else "Request failed"
+    else:
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            data = data[0]
 
-    if isinstance(data, list) and data and isinstance(data[0], dict):
-        data = data[0]
+        if isinstance(data, dict):
+            err = data.get("error")
+            if isinstance(err, dict) and isinstance(err.get("message"), str):
+                raw_detail = err["message"]
+            elif isinstance(err, str):
+                raw_detail = err
+            elif isinstance(data.get("detail"), str):
+                raw_detail = data["detail"]
 
-    if isinstance(data, dict):
-        err = data.get("error")
-        if isinstance(err, dict) and isinstance(err.get("message"), str):
-            return err["message"][:200]
-        if isinstance(err, str):
-            return err[:200]
-        if isinstance(data.get("detail"), str):
-            return data["detail"][:200]
-    return "Request failed"
+    if not raw_detail:
+        raw_detail = "Request failed"
+    return _redact_secret(raw_detail, api_key)[:200]

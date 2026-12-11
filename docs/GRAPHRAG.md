@@ -25,7 +25,7 @@ SymRay's **Ask GraphRAG** feature answers codebase architecture questions by gro
 
 ### Public Mode (Browser BYOK)
 
-In public mode (`SYMRAY_PUBLIC_MODE=true`), SymRay never stores or logs API keys (`ByokCredentials.api_key` uses `repr=False`) and keeps BYOK settings strictly in browser `localStorage` (`symray_byok`).
+In public mode (`SYMRAY_PUBLIC_MODE=true`), SymRay never stores or logs API keys on the server (`ByokCredentials.api_key` uses `repr=False`). Non-secret endpoint preferences (`base_url`, `model`) are saved in browser `localStorage` (`symray_byok`), while your `api_key` is kept strictly in browser `sessionStorage` (`symray_byok_key`, cleared automatically when the tab closes) and transmitted per-request over HTTPS to `/api/ask` to call your selected provider.
 
 For SSRF protection, [`validate_byok_base_url()`](../src/symray/rag/llm.py) enforces:
 - `https://` on standard port `443` only, with no embedded credentials or query/fragment strings.

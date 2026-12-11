@@ -65,6 +65,17 @@ from symray.rag import (
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 INDEX_HTML = STATIC_DIR / "index.html"
 FAVICON_SVG = STATIC_DIR / "favicon.svg"
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "object-src 'none'"
+)
 RESERVED_URL_PREFIXES = frozenset(
     {"api", "static", "docs", "redoc", "openapi.json", "favicon.ico", "mcp"}
 )
@@ -624,8 +635,15 @@ def create_app(
     application.add_middleware(GZipMiddleware, minimum_size=500)
 
     @application.middleware("http")
-    async def no_store_shell_assets(request: Request, call_next):
+    async def security_and_cache_headers(request: Request, call_next):
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault(
+            "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
+        )
+        response.headers.setdefault("Content-Security-Policy", CONTENT_SECURITY_POLICY)
         if request.url.path == "/" or request.url.path.startswith("/static/"):
             response.headers["Cache-Control"] = "no-store"
         return response

@@ -139,6 +139,25 @@ def test_safe_extract_zip_protects_zip_slip_symlinks_and_caps(tmp_path: Path) ->
         safe_extract_zip(many_zip, tmp_path / "count", max_py_files=3)
     assert count_exc.value.status_code == 413
 
+    # 6. Per-file uncompressed byte cap (even when total cap is high)
+    big_single_zip = _make_zip_from_entries([("wrap/single.py", b"x = 1\n" * 100, None)])
+    with pytest.raises(GitHubFetchError) as file_cap_exc:
+        safe_extract_zip(
+            big_single_zip,
+            tmp_path / "per_file_cap",
+            max_decompressed_bytes=10 * 1024 * 1024,
+            max_file_bytes=128,
+        )
+    assert file_cap_exc.value.status_code == 413
+
+    # 7. Config-file flood protection
+    many_cfg_zip = _make_zip_from_entries(
+        [(f"wrap/pkg_{i}/package.json", b'{"name":"x"}', None) for i in range(5)]
+    )
+    with pytest.raises(GitHubFetchError) as cfg_cap_exc:
+        safe_extract_zip(many_cfg_zip, tmp_path / "cfg_cap", max_config_files=3)
+    assert cfg_cap_exc.value.status_code == 413
+
 
 def test_fetcher_ssrf_redirects_token_and_temp_cleanup(tmp_path: Path) -> None:
     zip_bytes = _build_sample_zip("acme-demo-sha1111")

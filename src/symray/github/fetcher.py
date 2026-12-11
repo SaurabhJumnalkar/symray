@@ -127,12 +127,15 @@ def safe_extract_zip(
     *,
     subdir: str = "",
     max_decompressed_bytes: int = 100 * 1024 * 1024,
+    max_file_bytes: int = 5 * 1024 * 1024,
     max_py_files: int = 1500,
+    max_config_files: int = 100,
 ) -> Path:
     """Safely extract supported source and JS/TS config files from a GitHub zipball.
 
-    Protects against zip-slip traversal, symlinks, zip bombs (decompressed byte
-    cap), and excessive source file counts. Never executes any extracted code.
+    Protects against zip-slip traversal, symlinks, zip bombs (per-file and total
+    decompressed byte caps), and excessive source/config file counts. Never executes
+    any extracted code.
     """
     extract_root = dest_dir.resolve()
     extract_root.mkdir(parents=True, exist_ok=True)
@@ -170,6 +173,7 @@ def safe_extract_zip(
         subdir_prefix = f"{norm_subdir}/" if norm_subdir else ""
         subdir_seen = not bool(norm_subdir)
         source_count = 0
+        config_count = 0
         total_bytes = 0
 
         for info, parts in entries:
@@ -201,6 +205,13 @@ def safe_extract_zip(
                         f"Repository exceeds the limit of {max_py_files} source files.",
                         status_code=413,
                     )
+            elif is_config:
+                config_count += 1
+                if config_count > max_config_files:
+                    raise GitHubFetchError(
+                        f"Repository exceeds the limit of {max_config_files} config files.",
+                        status_code=413,
+                    )
 
             target_path = (extract_root / rel_posix).resolve()
             if not target_path.is_relative_to(extract_root):
@@ -210,11 +221,18 @@ def safe_extract_zip(
                 )
             target_path.parent.mkdir(parents=True, exist_ok=True)
 
+            file_bytes = 0
             with zf.open(info, "r") as src, target_path.open("wb") as dst:
                 while True:
                     chunk = src.read(_CHUNK_SIZE)
                     if not chunk:
                         break
+                    file_bytes += len(chunk)
+                    if file_bytes > max_file_bytes:
+                        raise GitHubFetchError(
+                            f"File '{rel_posix}' exceeds per-file safety size limit.",
+                            status_code=413,
+                        )
                     total_bytes += len(chunk)
                     if total_bytes > max_decompressed_bytes:
                         raise GitHubFetchError(
@@ -568,7 +586,9 @@ class GitHubFetcher:
                 repo_root,
                 subdir=target.subdir,
                 max_decompressed_bytes=self.settings.max_decompressed_bytes,
+                max_file_bytes=self.settings.max_file_bytes,
                 max_py_files=self.settings.max_py_files,
+                max_config_files=self.settings.max_config_files,
             )
             meta = RepoMeta(
                 repo_name=target.full_name,

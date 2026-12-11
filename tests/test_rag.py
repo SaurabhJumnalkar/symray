@@ -551,3 +551,58 @@ def test_openai_list_wrapped_error_json_is_unwrapped(tmp_path: Path) -> None:
     )
     assert res.status_code == 503
     assert "API key not valid" in res.json()["detail"]
+
+
+@pytest.mark.parametrize("upstream_status", [401, 500])
+def test_upstream_error_redacts_api_key(tmp_path: Path, upstream_status: int) -> None:
+    db_path = tmp_path / f"redact_{upstream_status}.db"
+    _seed_store(db_path, remote_snapshot=True)
+
+    secret_key = "sk-live-super-secret-token-987654"
+    settings = Settings(public_mode=True, db_path=db_path, cache_dir=tmp_path / "cache")
+
+    def handler(_req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            upstream_status,
+            json={
+                "error": {
+                    "message": (
+                        f"Incorrect API key provided: Bearer {secret_key} "
+                        f"(raw={secret_key})"
+                    )
+                }
+            },
+        )
+
+    mock_http = httpx.Client(transport=httpx.MockTransport(handler))
+    llm = LLMClient(settings, client=mock_http)
+    with pytest.raises(LLMError) as exc_info:
+        llm.chat(
+            [{"role": "user", "content": "Hello"}],
+            byok=ByokCredentials(
+                base_url="https://api.openai.com/v1",
+                api_key=secret_key,
+                model="gpt-4o-mini",
+            ),
+        )
+    assert exc_info.value.status_code == 503
+    assert secret_key not in str(exc_info.value)
+    assert "[REDACTED]" in str(exc_info.value)
+
+    app = create_app(db_path=db_path, settings=settings, llm_client=mock_http)
+    client = TestClient(app)
+    res = client.post(
+        "/api/ask",
+        json={
+            "question": "Summarize hub.py",
+            "byok": {
+                "base_url": "https://api.openai.com/v1",
+                "api_key": secret_key,
+                "model": "gpt-4o-mini",
+            },
+        },
+    )
+    assert res.status_code == 503
+    detail = res.json()["detail"]
+    assert secret_key not in detail
+    assert "[REDACTED]" in detail

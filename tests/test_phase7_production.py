@@ -585,8 +585,12 @@ def test_frontend_snapshot_pinning_showcase_and_deploy_invariants(tmp_path: Path
     assert 'id="showcase-chips"' in html
     assert 'id="showcase-local-link"' in html
     assert "https://github.com/SaurabhJumnalkar/symray#local-cli" in html
-    assert "/static/styles.css?v=16" in html
-    assert "/static/app.js?v=16" in html
+    assert "/static/theme-init.js?v=17" in html
+    assert "/static/styles.css?v=17" in html
+    assert "/static/d3.min.js?v=17" in html
+    assert "/static/app.js?v=17" in html
+    assert "cdn.jsdelivr.net" not in html
+    assert "<script>" not in html
     assert 'id="export-png-btn"' in html
     assert 'id="copy-pr-md-btn"' in html
     assert 'id="copy-impact-md-btn"' in html
@@ -812,7 +816,7 @@ def test_favicon_and_open_graph_social_assets(tmp_path: Path) -> None:
     assert len(og_res.content) < 250 * 1024
 
     html = client.get("/").text
-    assert "/static/favicon.svg?v=1" in html
+    assert "/static/favicon.svg?v=17" in html
     assert 'property="og:image"' in html
     assert "https://symray.up.railway.app/static/og-image.png" in html
     assert 'name="twitter:card"' in html
@@ -899,3 +903,46 @@ def test_symray_env_precedence_and_legacy_repograph_fallback(
     assert [r.full_name for r in primary_loaded.showcase_repos] == ["karpathy/nanoGPT"]
     assert primary_loaded.domain == "symray.up.railway.app"
     assert resolve_local_db_path() == primary_db
+
+
+def test_security_headers_vendored_d3_and_byok_session_storage(tmp_path: Path) -> None:
+    settings = Settings(
+        public_mode=True,
+        db_path=tmp_path / "sec.db",
+        cache_dir=tmp_path / "sec_cache",
+    )
+    app = create_app(db_path=settings.db_path, settings=settings)
+    client = TestClient(app)
+
+    for path in ("/", "/api/healthz"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert res.headers.get("x-content-type-options") == "nosniff"
+        assert res.headers.get("referrer-policy") == "no-referrer"
+        assert res.headers.get("x-frame-options") == "DENY"
+        assert "camera=()" in (res.headers.get("permissions-policy") or "")
+        csp = res.headers.get("content-security-policy") or ""
+        assert "default-src 'self'" in csp
+        assert "script-src 'self'" in csp
+        assert "unsafe-inline" not in csp
+        assert "img-src 'self' data: blob:" in csp
+        assert "connect-src 'self'" in csp
+        assert "frame-ancestors 'none'" in csp
+        assert "base-uri 'self'" in csp
+        assert "object-src 'none'" in csp
+
+    html = client.get("/").text
+    assert "/static/d3.min.js?v=17" in html
+    assert "cdn.jsdelivr.net" not in html
+    assert "sessionStorage" in html
+
+    d3_res = client.get("/static/d3.min.js")
+    assert d3_res.status_code == 200
+    assert "7.9.0" in d3_res.text[:200]
+
+    js = client.get("/static/app.js").text
+    assert 'BYOK_KEY_STORAGE_KEY = "symray_byok_key"' in js
+    assert "sessionStorage.setItem(BYOK_KEY_STORAGE_KEY" in js
+    assert "sessionStorage.getItem(BYOK_KEY_STORAGE_KEY)" in js
+    assert "sessionStorage.removeItem(BYOK_KEY_STORAGE_KEY)" in js
+    assert '"api_key" in parsed' in js
