@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,11 @@ version = "0.1.0"
 description = "Deterministic multi-language codebase dependency graph, health X-Ray, and GraphRAG for Python, JS/TS, Java, Go, and Rust."
 readme = "README.md"
 license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
+authors = [
+    { name = "Saurabh Jumnalkar" },
+]
 keywords = [
     "codebase",
     "dependency-graph",
@@ -45,9 +49,10 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/SaurabhJumnalkar/symray"
+Homepage = "https://symray.up.railway.app"
 Repository = "https://github.com/SaurabhJumnalkar/symray"
 Issues = "https://github.com/SaurabhJumnalkar/symray/issues"
+Documentation = "https://github.com/SaurabhJumnalkar/symray#readme"
 
 [project.optional-dependencies]
 dev = [
