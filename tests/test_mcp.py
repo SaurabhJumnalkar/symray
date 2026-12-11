@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -616,10 +617,15 @@ def test_mcp_cli_help_and_auto_index_without_repo_clutter(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     runner = CliRunner()
-    help_res = runner.invoke(cli_app, ["mcp", "--help"])
+    help_res = runner.invoke(
+        cli_app,
+        ["mcp", "--help"],
+        env={"NO_COLOR": "1", "TERM": "dumb"},
+    )
     assert help_res.exit_code == 0, help_res.output
-    assert "--reindex" in help_res.output
-    assert "--db" in help_res.output
+    clean_help = re.sub(r"\x1b\[[0-9;]*m", "", help_res.output)
+    assert "--reindex" in clean_help
+    assert "--db" in clean_help
 
     # Running `symray mcp <repo>` writes SQLite to OS user cache, never inside <repo>
     target_repo = tmp_path / "clean_repo"

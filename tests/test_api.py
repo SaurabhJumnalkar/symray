@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -278,11 +279,16 @@ def test_edge_proof_fallback_without_local_source(tmp_path: Path) -> None:
 
 def test_cli_serve_help() -> None:
     runner = CliRunner()
-    res = runner.invoke(cli_app, ["serve", "--help"])
+    res = runner.invoke(
+        cli_app,
+        ["serve", "--help"],
+        env={"NO_COLOR": "1", "TERM": "dumb"},
+    )
     assert res.exit_code == 0, res.output
-    assert "--db" in res.output
-    assert "--host" in res.output
-    assert "--port" in res.output
+    clean_output = re.sub(r"\x1b\[[0-9;]*m", "", res.output)
+    assert "--db" in clean_output
+    assert "--host" in clean_output
+    assert "--port" in clean_output
 
 
 def test_python_module_entrypoint() -> None:
@@ -293,8 +299,9 @@ def test_python_module_entrypoint() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
-    assert "symray" in proc.stdout.lower()
-    assert "serve" in proc.stdout
+    clean_stdout = re.sub(r"\x1b\[[0-9;]*m", "", proc.stdout)
+    assert "symray" in clean_stdout.lower()
+    assert "serve" in clean_stdout
 
 
 def test_concurrent_requests_thread_safety(tmp_path: Path) -> None:
